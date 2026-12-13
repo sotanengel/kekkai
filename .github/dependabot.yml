@@ -17,7 +17,11 @@ updates:
       prefix: "chore(deps)"
 
   - package-ecosystem: github-actions
-    directory: /
+    # "/" covers .github/workflows only; local composite actions are listed
+    # one by one.
+    directories:
+      - /
+      - /.github/actions/setup-rust
     schedule:
       interval: weekly
     cooldown:
