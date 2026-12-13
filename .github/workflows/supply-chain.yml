@@ -1,0 +1,119 @@
+name: Supply chain
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cargo-deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # checkout
+    env:
+      CARGO_DENY_VERSION: "0.19.4"
+      CARGO_DENY_SHA256: 3bd58b784e83715b86ddbc9deac591890372ec77fda5741bb0826970b958506f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+
+      # cargo-deny reads the yanked flags from Cargo's local index cache and
+      # finds a replaced crates.io index only through a [source.*] table, not
+      # through the [registries.takumi-guard] table that Takumi Guard writes.
+      # Without this table the yanked check is skipped with a warning.
+      - name: Let cargo-deny find the Takumi Guard index cache
+        run: |
+          set -euo pipefail
+          printf '\n[source.takumi-guard]\nregistry = "sparse+https://crates.flatt.tech/"\n' \
+            >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+
+      - name: Install cargo-deny
+        run: |
+          set -euo pipefail
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --tlsv1.2 -fsSLo "${name}.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  ${name}.tar.gz" | sha256sum --check --strict
+          tar -xzf "${name}.tar.gz"
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 0755 "${name}/cargo-deny" "$RUNNER_TEMP/bin/cargo-deny"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # -D index-failure turns a skipped yanked check into an error.
+      - name: cargo deny check
+        run: cargo deny --locked check -D index-failure
+
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout, and read-only API calls for online audits
+    env:
+      ZIZMOR_VERSION: "1.25.2"
+      ZIZMOR_SHA256: aa1facd105f0d83fe5c55b1adcd9d7417de5d83aa27471f91dc0b66cf3803577
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install zizmor
+        run: |
+          set -euo pipefail
+          name="zizmor-x86_64-unknown-linux-gnu"
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --tlsv1.2 -fsSLo "${name}.tar.gz" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/${name}.tar.gz"
+          echo "${ZIZMOR_SHA256}  ${name}.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "${name}.tar.gz" -C "$RUNNER_TEMP/bin" zizmor
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --format=plain .github/
+
+  pinact:
+    name: pinact
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout
+    env:
+      PINACT_VERSION: "4.1.1"
+      PINACT_SHA256: d1cffebe5704b74e2e5f8a864efb9f7e54768972dc686188c008033fb1797841
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinact
+        run: |
+          set -euo pipefail
+          name="pinact_linux_amd64"
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --tlsv1.2 -fsSLo "${name}.tar.gz" \
+            "https://github.com/suzuki-shunsuke/pinact/releases/download/v${PINACT_VERSION}/${name}.tar.gz"
+          echo "${PINACT_SHA256}  ${name}.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "${name}.tar.gz" -C "$RUNNER_TEMP/bin" pinact
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: pinact run --check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pinact run --check

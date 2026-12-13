@@ -1,0 +1,32 @@
+name: Set up Rust through Takumi Guard
+description: >-
+  Install the toolchain pinned in rust-toolchain.toml, route crates.io
+  through Takumi Guard (anonymous mode), and fetch the locked dependencies.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain from rust-toolchain.toml
+      shell: bash
+      run: |
+        set -euo pipefail
+        rustup toolchain install
+        rustup show active-toolchain
+        cargo --version
+
+    # Anonymous mode: no bot-id, so no OIDC token and no id-token permission.
+    - name: Route crates.io through Takumi Guard
+      uses: flatt-security/setup-takumi-guard-crates@af3d713c6e1b95ae87161d426cce79fffbc57278 # v1.0.0
+
+    - name: Fetch locked crates through Takumi Guard
+      shell: bash
+      run: |
+        set -euo pipefail
+        cargo fetch --locked
+        cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+        if ! compgen -G "${cargo_home}/registry/index/crates.flatt.tech-*" > /dev/null; then
+          echo "::error::crates were not resolved through the takumi-guard index"
+          exit 1
+        fi
+        echo "registry indexes in use:"
+        ls "${cargo_home}/registry/index"
