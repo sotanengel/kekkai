@@ -7,7 +7,7 @@ use crate::backend::{self, Actual, Backend};
 use crate::discover;
 use crate::exit_code::Exit;
 use crate::load::{self, LoadError};
-use crate::state::{self, StateError};
+use crate::state::{self, DriftStatus, StateError};
 
 /// Options for status.
 #[derive(Debug, Clone, Default)]
@@ -27,6 +27,8 @@ pub enum Outcome {
         manifest_hash: Option<String>,
         /// Backend view of the live environment.
         actual: Actual,
+        /// Artifact file drift status (FIX-007).
+        drift_status: DriftStatus,
     },
     /// Manifest could not be located.
     Unloadable(LoadError),
@@ -85,19 +87,22 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
     };
     let backend = backend::Unapplied;
     let actual = backend.status(&manifest_dir);
-    let (version, manifest_hash) = match state.as_ref().and_then(state::State::current) {
-        Some(release) => (
-            Some(release.version),
-            Some(release.manifest_hash.to_string()),
-        ),
-        None => (None, None),
-    };
+    let (version, manifest_hash, drift_status) =
+        match state.as_ref().and_then(state::State::current) {
+            Some(release) => (
+                Some(release.version),
+                Some(release.manifest_hash.to_string()),
+                state::check_drift(&manifest_dir, release),
+            ),
+            None => (None, None, DriftStatus::Unknown),
+        };
     Report {
         file: Some(shown),
         outcome: Outcome::Ready {
             version,
             manifest_hash,
             actual,
+            drift_status,
         },
     }
 }

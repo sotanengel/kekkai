@@ -24,7 +24,7 @@ use crate::manifest::hash::ManifestHash;
 use crate::manifest::model::{Draft, Manifest};
 use crate::manifest::path::FieldPath;
 use crate::names;
-use crate::state::{self, State, StateError};
+use crate::state::{self, DriftStatus, State, StateError};
 use crate::{discover, manifest};
 
 /// Kind of a planned change (§5.2).
@@ -262,10 +262,25 @@ pub fn run_with_backend(
     let changes = classify_changes(&parsed.manifest, &capability_diff, state.is_some());
     let (boundary_check, boundary_findings) = run_boundary_check(&manifest_dir, &parsed, &declared);
     findings.extend(boundary_findings);
-    let drift = match backend.status(&manifest_dir) {
+    // Backend drift (live environment)
+    let mut drift = match backend.status(&manifest_dir) {
         Actual::NotApplied | Actual::InSync => Vec::new(),
         Actual::Drift { notes } => notes,
     };
+    // FIX-007: Add artifact file drift detection
+    if let Some(current) = state.as_ref().and_then(State::current) {
+        match state::check_drift(&manifest_dir, current) {
+            DriftStatus::ReleaseMissing { version } => {
+                drift.push(format!(
+                    "リリースディレクトリ .harness/releases/v{version} が見つかりません"
+                ));
+            }
+            DriftStatus::Drifted { notes } => {
+                drift.extend(notes);
+            }
+            DriftStatus::InSync | DriftStatus::Unknown => {}
+        }
+    }
     let errors = findings
         .iter()
         .filter(|f| f.diagnostic.severity == Severity::Error)

@@ -53,7 +53,7 @@ fn init_apply_status_rollback_round_trip() {
     let stdout = String::from_utf8_lossy(&status.get_output().stdout);
     assert!(stdout.contains("v1"), "{stdout}");
 
-    // Second apply creates v2, then rollback to v1.
+    // Second apply creates v2, then rollback creates v3 with v1's content (FIX-008).
     kekkai()
         .args(["apply", "--auto-approve"])
         .current_dir(&dir)
@@ -64,13 +64,147 @@ fn init_apply_status_rollback_round_trip() {
         .current_dir(&dir)
         .assert()
         .success();
+    // FIX-008: Rollback now creates a new version (v3) that copies v1's artifacts
+    assert!(
+        dir.join(".harness/releases/v3/docker-compose.yaml")
+            .is_file(),
+        "rollback must create a new release directory"
+    );
     let status = kekkai()
         .args(["status"])
         .current_dir(&dir)
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&status.get_output().stdout);
-    assert!(stdout.contains("v1"), "{stdout}");
+    // After rollback from v2 to v1 content, current version is v3
+    assert!(stdout.contains("v3"), "{stdout}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// FIX-008: Rollback to nonexistent version must fail with exit code 1.
+#[test]
+fn rollback_to_nonexistent_version_fails() {
+    let dir = temp_dir();
+    kekkai().args(["init"]).current_dir(&dir).assert().success();
+    kekkai()
+        .args(["verify"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+    kekkai()
+        .args(["apply", "--auto-approve"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+
+    // Try to rollback to version 99 (doesn't exist)
+    kekkai()
+        .args(["rollback", "--to", "99"])
+        .current_dir(&dir)
+        .assert()
+        .code(1); // Exit code 1, not 0
+
+    // Try to rollback to version 0 (doesn't exist)
+    kekkai()
+        .args(["rollback", "--to", "0"])
+        .current_dir(&dir)
+        .assert()
+        .code(1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// FIX-008: Rollback when there's no previous version must fail.
+#[test]
+fn rollback_no_previous_version_fails() {
+    let dir = temp_dir();
+    kekkai().args(["init"]).current_dir(&dir).assert().success();
+    kekkai()
+        .args(["verify"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+    kekkai()
+        .args(["apply", "--auto-approve"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+
+    // Only v1 exists, no previous version to rollback to
+    kekkai()
+        .args(["rollback"])
+        .current_dir(&dir)
+        .assert()
+        .code(1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// FIX-007: Drift detection reports when release directory is missing.
+#[test]
+fn status_reports_missing_release_directory() {
+    let dir = temp_dir();
+    kekkai().args(["init"]).current_dir(&dir).assert().success();
+    kekkai()
+        .args(["verify"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+    kekkai()
+        .args(["apply", "--auto-approve"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+
+    // Delete the release directory
+    fs::remove_dir_all(dir.join(".harness/releases/v1")).unwrap();
+
+    let status = kekkai()
+        .args(["status"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&status.get_output().stdout);
+    assert!(
+        stdout.contains("drift") || stdout.contains("見つかりません"),
+        "status should report missing release directory: {stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// FIX-007: Drift detection reports when artifact files are modified.
+#[test]
+fn status_reports_modified_artifacts() {
+    let dir = temp_dir();
+    kekkai().args(["init"]).current_dir(&dir).assert().success();
+    kekkai()
+        .args(["verify"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+    kekkai()
+        .args(["apply", "--auto-approve"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+
+    // Modify an artifact file
+    let compose_path = dir.join(".harness/releases/v1/docker-compose.yaml");
+    let original = fs::read_to_string(&compose_path).unwrap();
+    fs::write(&compose_path, format!("{original}\n# tampered")).unwrap();
+
+    let status = kekkai()
+        .args(["status"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&status.get_output().stdout);
+    assert!(
+        stdout.contains("drift") || stdout.contains("変更されています"),
+        "status should report modified artifact: {stdout}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

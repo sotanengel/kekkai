@@ -77,9 +77,10 @@ pub fn apply(report: &crate::commands::apply::Report, options: Options) -> Rende
             ),
             ..Rendered::default()
         },
+        // FIX-024: Include recovery guidance for BadState
         Outcome::BadState(err) => Rendered {
             stderr: format!(
-                "{}: {err}\n",
+                "{}: {err}\n  修正: .harness/state.json を直すか、削除してから再度 apply してください。\n",
                 paint(names::COMMAND, RED, options.color.stderr)
             ),
             ..Rendered::default()
@@ -100,11 +101,13 @@ pub fn apply(report: &crate::commands::apply::Report, options: Options) -> Rende
 pub fn status(report: &crate::commands::status::Report, options: Options) -> Rendered {
     use crate::backend::Actual;
     use crate::commands::status::Outcome;
+    use crate::state::DriftStatus;
     match &report.outcome {
         Outcome::Ready {
             version,
             manifest_hash,
             actual,
+            drift_status,
         } => {
             if options.verbosity == Verbosity::Quiet {
                 return Rendered::default();
@@ -112,20 +115,29 @@ pub fn status(report: &crate::commands::status::Report, options: Options) -> Ren
             let ver = version.map_or_else(|| "未適用".to_owned(), |v| format!("v{v}"));
             let hash = manifest_hash.as_deref().unwrap_or("-");
             let actual_line = match actual {
-                Actual::NotApplied => "actual: 未起動（ファイル適用のみ）",
-                Actual::InSync => "actual: 同期",
-                Actual::Drift { notes } => {
-                    return Rendered {
-                        stdout: format!(
-                            "適用版: {ver}\nhash: {hash}\nactual: drift\n{}\n",
-                            notes.join("\n")
-                        ),
-                        ..Rendered::default()
-                    };
+                Actual::NotApplied => "actual: 未起動（ファイル適用のみ）".to_owned(),
+                Actual::InSync => "actual: 同期".to_owned(),
+                Actual::Drift { notes } => format!("actual: drift\n{}", notes.join("\n")),
+            };
+            // FIX-007: Report artifact drift
+            let drift_line = match drift_status {
+                DriftStatus::InSync | DriftStatus::Unknown => String::new(),
+                DriftStatus::ReleaseMissing { version: v } => {
+                    format!(
+                        "\n{}: リリースディレクトリ .harness/releases/v{v} が見つかりません。再度 apply を実行してください。",
+                        paint("drift", YELLOW, options.color.stdout)
+                    )
+                }
+                DriftStatus::Drifted { notes } => {
+                    format!(
+                        "\n{}: リリースファイルが変更されています\n  {}",
+                        paint("drift", YELLOW, options.color.stdout),
+                        notes.join("\n  ")
+                    )
                 }
             };
             Rendered {
-                stdout: format!("適用版: {ver}\nhash: {hash}\n{actual_line}\n"),
+                stdout: format!("適用版: {ver}\nhash: {hash}\n{actual_line}{drift_line}\n"),
                 ..Rendered::default()
             }
         }
@@ -137,9 +149,10 @@ pub fn status(report: &crate::commands::status::Report, options: Options) -> Ren
             ),
             ..Rendered::default()
         },
+        // FIX-024: Include recovery guidance for BadState
         Outcome::BadState(err) => Rendered {
             stderr: format!(
-                "{}: {err}\n",
+                "{}: {err}\n  修正: .harness/state.json を直すか、削除してから再度コマンドを実行してください。\n",
                 paint(names::COMMAND, RED, options.color.stderr)
             ),
             ..Rendered::default()
@@ -152,27 +165,29 @@ pub fn status(report: &crate::commands::status::Report, options: Options) -> Ren
 pub fn rollback(report: &crate::commands::rollback::Report, options: Options) -> Rendered {
     use crate::commands::rollback::Outcome;
     match &report.outcome {
-        Outcome::RolledBack { version } => {
+        Outcome::RolledBack {
+            new_version,
+            from_version: _,
+        } => {
             if options.verbosity == Verbosity::Quiet {
                 return Rendered::default();
             }
             Rendered {
                 stdout: format!(
-                    "{}: 現在版を v{version} に戻しました。\n",
+                    "{}: 版 v{new_version} としてロールバックを記録しました。\n",
                     paint("rollback成功", GREEN, options.color.stdout)
                 ),
                 ..Rendered::default()
             }
         }
-        Outcome::NothingToDo { message } => {
-            if options.verbosity == Verbosity::Quiet {
-                return Rendered::default();
-            }
-            Rendered {
-                stdout: format!("{message}\n"),
-                ..Rendered::default()
-            }
-        }
+        // FIX-008: NothingToDo should go to stderr (failure case)
+        Outcome::NothingToDo { message } => Rendered {
+            stderr: format!(
+                "{}: {message}\n",
+                paint("rollback失敗", RED, options.color.stderr)
+            ),
+            ..Rendered::default()
+        },
         Outcome::Unloadable(err) => Rendered {
             stderr: format!(
                 "{}: {err}\n  修正: {}\n",
@@ -181,9 +196,10 @@ pub fn rollback(report: &crate::commands::rollback::Report, options: Options) ->
             ),
             ..Rendered::default()
         },
+        // FIX-024: Include recovery guidance for BadState
         Outcome::BadState(err) => Rendered {
             stderr: format!(
-                "{}: {err}\n",
+                "{}: {err}\n  修正: .harness/state.json を直すか、削除してから再度 rollback してください。\n",
                 paint(names::COMMAND, RED, options.color.stderr)
             ),
             ..Rendered::default()
