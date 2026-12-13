@@ -100,6 +100,19 @@ pub enum Format {
 /// Subcommands, in the order of the design document (section 2.1).
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Diffs the declaration against last-applied and runs checks.
+    #[command(about = "差分と権限検査の結果を表示する")]
+    Plan {
+        /// Writes the plan result as JSON.
+        #[arg(long, value_name = "PATH", help = "plan結果をJSONで保存する")]
+        out: Option<PathBuf>,
+        /// Exit 2 when there are changes (CI). Check errors still exit 1.
+        #[arg(
+            long,
+            help = "差分ありで終了コード2を返す（CI用。検査エラーの1が優先）"
+        )]
+        detailed_exitcode: bool,
+    },
     /// Checks the manifest's syntax and schema only.
     #[command(about = "宣言ファイルの構文・スキーマ検査のみ行う")]
     Validate,

@@ -6,6 +6,8 @@
 //! it directly.
 
 pub mod app;
+pub mod backend;
+pub mod capability;
 pub mod cli;
 pub mod color;
 pub mod commands;
@@ -17,4 +19,5 @@ pub mod manifest;
 pub mod names;
 pub mod output;
 pub mod rules;
+pub mod state;
 pub mod suggest;

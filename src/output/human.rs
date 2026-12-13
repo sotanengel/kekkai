@@ -229,6 +229,194 @@ fn paint(text: &str, code: &str, enabled: bool) -> String {
     }
 }
 
+/// Renders a `plan` report (§5.6).
+#[must_use]
+#[allow(clippy::too_many_lines)] // Mirrors §5.6 section by section; splitting would obscure the layout.
+pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendered {
+    use crate::commands::plan::{BoundaryStatus, ChangeKind, Outcome as PlanOutcome};
+
+    let file = report
+        .file
+        .as_deref()
+        .unwrap_or_else(|| Path::new(names::MANIFEST_FILE));
+    let file = file.display().to_string();
+    let header = match report.hash {
+        Some(hash) => format!("宣言: {file} (sha256:{}...)\n", hash.short()),
+        None => format!("宣言: {file}\n"),
+    };
+
+    match &report.outcome {
+        PlanOutcome::Unloadable(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n  修正: {}\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                indent(&err.fix(), "        ")
+            ),
+            ..Rendered::default()
+        },
+        PlanOutcome::BadState(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n  修正: .harness/state.json を直すか、削除してから再度 plan してください。\n",
+                paint(names::COMMAND, RED, options.color.stderr)
+            ),
+            ..Rendered::default()
+        },
+        PlanOutcome::Invalid(err) => {
+            let paint_err = |text: &str| paint(text, RED, options.color.stderr);
+            Rendered {
+                stderr: format!(
+                    "{header}\n{}:\n{}\n{}: スキーマ違反のため検査を中断しました。applyは実行できません。\n",
+                    paint_err("スキーマ違反"),
+                    schema_error(err, &file),
+                    paint_err("plan失敗"),
+                ),
+                ..Rendered::default()
+            }
+        }
+        PlanOutcome::Planned(body) => {
+            let errors = report.errors();
+            let warnings = report.warnings();
+            let succeeded = errors == 0;
+            let quiet = options.verbosity == Verbosity::Quiet;
+            if succeeded && quiet {
+                return Rendered::default();
+            }
+            let color = if succeeded {
+                options.color.stdout
+            } else {
+                options.color.stderr
+            };
+
+            let mut text = header;
+            let version_line = match body.current_version {
+                Some(current) => {
+                    format!("適用版: v{current} -> v{}（予定）\n\n", body.next_version)
+                }
+                None => format!("適用版: （未適用） -> v{}（予定）\n\n", body.next_version),
+            };
+            text.push_str(&version_line);
+
+            let structural: Vec<_> = body
+                .changes
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c.kind,
+                        ChangeKind::Create | ChangeKind::Update | ChangeKind::Destroy
+                    )
+                })
+                .collect();
+            if !structural.is_empty() && !quiet {
+                text.push_str("変更:\n");
+                for change in &structural {
+                    let mark = match change.kind {
+                        ChangeKind::Create => "+",
+                        ChangeKind::Destroy => "-",
+                        ChangeKind::Update => "~",
+                        _ => " ",
+                    };
+                    let _ = writeln!(text, "  {mark} {}", change.summary);
+                }
+                text.push('\n');
+            }
+
+            let increases: Vec<_> = body
+                .changes
+                .iter()
+                .filter(|c| c.kind == ChangeKind::PermissionIncrease)
+                .collect();
+            let decreases: Vec<_> = body
+                .changes
+                .iter()
+                .filter(|c| c.kind == ChangeKind::PermissionDecrease)
+                .collect();
+            if (!increases.is_empty() || !decreases.is_empty()) && !quiet {
+                text.push_str("権限の増分:\n");
+                for change in &increases {
+                    let line = if change.summary.contains("approval-bypass:") {
+                        paint(
+                            &format!("  ! {}", change.summary.trim_start_matches("+ ")),
+                            RED,
+                            color,
+                        )
+                    } else {
+                        format!("  {}", change.summary)
+                    };
+                    let _ = writeln!(text, "{line}");
+                }
+                for change in &decreases {
+                    let _ = writeln!(text, "  {}", change.summary);
+                }
+                text.push('\n');
+            }
+
+            if !body.drift.is_empty() && !quiet {
+                text.push_str(&paint("drift:\n", YELLOW, color));
+                for note in &body.drift {
+                    let _ = writeln!(text, "  {note}");
+                }
+                text.push('\n');
+            }
+
+            if !quiet {
+                let boundary = match body.boundary_check.status {
+                    BoundaryStatus::NotConfigured => {
+                        "boundary検査: 未設定（subset解析なし。HARNESS-W008）\n".to_owned()
+                    }
+                    BoundaryStatus::Pass => paint("boundary検査: 合格\n", GREEN, color),
+                    BoundaryStatus::Fail => paint("boundary検査: 超過\n", RED, color),
+                };
+                text.push_str(&boundary);
+            }
+
+            if errors > 0 {
+                text.push_str(&section(&body.findings, Severity::Error, &file, color));
+            }
+            if warnings > 0 && !quiet {
+                text.push_str(&section(&body.findings, Severity::Warning, &file, color));
+            }
+            if options.verbosity == Verbosity::Verbose {
+                text.push_str(&rule_list(&body.findings, body.rules, color));
+                text.push('\n');
+            }
+
+            if !quiet {
+                let _ = writeln!(text, "検査: エラー {errors}、警告 {warnings}");
+                if body.capability_diff.has_permission_increase() && succeeded {
+                    text.push_str(
+                        "検証: 権限増分があるため、apply前に verify --suite injection が必要です\n\n",
+                    );
+                } else {
+                    text.push('\n');
+                }
+            }
+
+            if succeeded {
+                let _ = writeln!(
+                    text,
+                    "{}。適用するには {} apply を実行してください。",
+                    paint("plan成功", GREEN, color),
+                    names::COMMAND
+                );
+                Rendered {
+                    stdout: text,
+                    ..Rendered::default()
+                }
+            } else {
+                let _ = writeln!(
+                    text,
+                    "{}: エラー {errors}、警告 {warnings}。applyは実行できません。",
+                    paint("plan失敗", RED, color)
+                );
+                Rendered {
+                    stderr: text,
+                    ..Rendered::default()
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
