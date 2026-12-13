@@ -100,6 +100,13 @@ pub enum Format {
 /// Subcommands, in the order of the design document (section 2.1).
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Scaffolds a default-deny project layout.
+    #[command(about = "安全な既定値の環境を生成する")]
+    Init {
+        /// Target directory (default: current working directory).
+        #[arg(value_name = "DIR", help = "生成先ディレクトリ（省略時はカレント）")]
+        dir: Option<PathBuf>,
+    },
     /// Diffs the declaration against last-applied and runs checks.
     #[command(about = "差分と権限検査の結果を表示する")]
     Plan {
