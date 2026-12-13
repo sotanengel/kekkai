@@ -53,6 +53,90 @@ mod tests {
     use crate::manifest::hash::ManifestHash;
     use crate::manifest::parse_manifest;
 
+    /// Indent-based YAML helpers for generated Envoy/compose structure checks.
+    fn line_indent(line: &str) -> usize {
+        line.chars().take_while(|c| *c == ' ').count()
+    }
+
+    /// Counts sequence items directly under the first `key:` at `min_indent`.
+    fn count_sequence_under(yaml: &str, key: &str) -> Option<usize> {
+        let mut lines = yaml.lines();
+        let needle = format!("{key}:");
+        let parent_indent = loop {
+            let line = lines.next()?;
+            let trimmed = line.trim_start();
+            if trimmed.starts_with(&needle) && !trimmed.starts_with('#') {
+                break line_indent(line);
+            }
+        };
+        let mut count = 0usize;
+        for line in lines {
+            if line.trim().is_empty() || line.trim_start().starts_with('#') {
+                continue;
+            }
+            let indent = line_indent(line);
+            if indent <= parent_indent {
+                break;
+            }
+            if indent == parent_indent + 2 && line.trim_start().starts_with("- ") {
+                count += 1;
+            }
+        }
+        Some(count)
+    }
+
+    /// True when `child` appears as a sibling key under the same parent indent as `sibling`.
+    fn key_is_sibling_of(yaml: &str, sibling: &str, child: &str) -> bool {
+        let mut sibling_indent = None;
+        for line in yaml.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') || trimmed.is_empty() {
+                continue;
+            }
+            let indent = line_indent(line);
+            if trimmed.starts_with(&format!("{sibling}:")) {
+                sibling_indent = Some(indent);
+                continue;
+            }
+            if let Some(si) = sibling_indent {
+                if indent == si && trimmed.starts_with(&format!("{child}:")) {
+                    return true;
+                }
+                if indent < si {
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    /// Service body for `name:` (lines until the next top-level service or `networks:`).
+    fn service_block<'a>(compose: &'a str, name: &str) -> Option<&'a str> {
+        let header = format!("  {name}:\n");
+        let start = compose.find(&header)? + header.len();
+        let rest = &compose[start..];
+        let end = rest
+            .find("\n  ")
+            .and_then(|i| {
+                let after = &rest[i + 1..];
+                if after.starts_with("  ") && after.chars().nth(2).is_some_and(|c| c != ' ') {
+                    Some(i)
+                } else {
+                    // find next service-level key (two spaces then non-space)
+                    rest.match_indices('\n')
+                        .find(|(idx, _)| {
+                            let line = rest[*idx + 1..].lines().next().unwrap_or("");
+                            line.starts_with("  ")
+                                && !line.starts_with("   ")
+                                && !line.trim().is_empty()
+                        })
+                        .map(|(idx, _)| idx)
+                }
+            })
+            .unwrap_or(rest.len());
+        Some(&rest[..end])
+    }
+
     #[test]
     fn safe_artifacts_mention_egress_hosts_and_not_secret_values() {
         let text = include_str!("../../tests/fixtures/safe.yaml");
@@ -69,11 +153,79 @@ mod tests {
     }
 
     #[test]
+    fn safe_envoy_routes_and_http_filters_are_well_structured() {
+        let text = include_str!("../../tests/fixtures/safe.yaml");
+        let parsed = parse_manifest(text).unwrap();
+        let arts = artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
+        let egress_n = parsed.manifest.runtime.network.egress.len();
+        let routes =
+            count_sequence_under(&arts.egress_proxy, "routes").expect("routes key must exist");
+        assert_eq!(
+            routes,
+            egress_n + 1,
+            "routes must cover each egress host plus the deny-all fallback"
+        );
+        assert!(
+            key_is_sibling_of(&arts.egress_proxy, "route_config", "http_filters"),
+            "http_filters must sit under typed_config beside route_config"
+        );
+        assert!(
+            arts.egress_proxy.contains("request_headers_to_add"),
+            "egress-proxy inject must emit request_headers_to_add"
+        );
+        assert!(
+            arts.egress_proxy
+                .contains("%ENVIRONMENT(KEKKAI_CRED_ANTHROPIC_API_KEY)%"),
+            "header injection must reference Envoy env, not a literal secret"
+        );
+        assert!(!arts.egress_proxy.contains("sk-"));
+    }
+
+    #[test]
+    fn safe_compose_attaches_proxy_to_external_and_passes_cred_env_refs() {
+        let text = include_str!("../../tests/fixtures/safe.yaml");
+        let parsed = parse_manifest(text).unwrap();
+        let arts = artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
+        let compose = &arts.docker_compose;
+        assert!(compose.contains("KEKKAI_CRED_ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}"));
+        assert!(compose.contains("KEKKAI_CRED_SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}"));
+        assert!(
+            !compose.contains("sk-"),
+            "credential values must never appear in compose"
+        );
+        let agent = service_block(compose, "agent").expect("agent service");
+        assert!(agent.contains("- internal"));
+        assert!(
+            !agent.contains("- external"),
+            "agent must stay on the internal network only"
+        );
+        let proxy = service_block(compose, "egress-proxy").expect("egress-proxy service");
+        assert!(proxy.contains("- internal"));
+        assert!(proxy.contains("- external"));
+        assert!(compose.contains("\n  external:\n"));
+        assert!(
+            !compose.contains("external:\n    driver: bridge\n    internal: true"),
+            "external must not be marked internal: true"
+        );
+    }
+
+    #[test]
     fn minimal_manifest_artifacts_deny_all_egress_by_default() {
         let text = include_str!("../../tests/fixtures/minimal.yaml");
         let parsed = parse_manifest(text).unwrap();
         let arts = artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
         assert!(arts.egress_proxy.contains("no egress hosts declared"));
         assert!(arts.policy_json.contains("\"tools\": []"));
+        assert!(
+            !arts.docker_compose.contains("\n  external:\n"),
+            "empty egress must not create an external network"
+        );
+        let routes = count_sequence_under(&arts.egress_proxy, "routes").expect("routes");
+        assert_eq!(routes, 1, "deny-all fallback only");
+        assert!(key_is_sibling_of(
+            &arts.egress_proxy,
+            "route_config",
+            "http_filters"
+        ));
     }
 }

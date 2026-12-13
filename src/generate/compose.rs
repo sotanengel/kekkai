@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::manifest::model::{Draft, Manifest};
+use crate::manifest::model::{CredentialSource, Draft, Inject, Manifest};
 
 pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
     let name = manifest.metadata.name.as_str();
@@ -11,6 +11,7 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
     let memory = manifest.runtime.resources.memory.to_string();
     let workspace = manifest.runtime.filesystem.workspace.path.as_str();
     let tmp = manifest.runtime.filesystem.tmp_size.to_string();
+    let has_egress = !manifest.runtime.network.egress.is_empty();
 
     let mut mounts = String::new();
     for mount in &manifest.runtime.filesystem.mounts {
@@ -26,6 +27,29 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
             mode == "ro"
         );
     }
+
+    let proxy_networks = if has_egress {
+        "      - internal\n      - external\n"
+    } else {
+        "      - internal\n"
+    };
+
+    let proxy_environment = egress_proxy_environment(manifest);
+    let networks_block = if has_egress {
+        "networks:
+  internal:
+    driver: bridge
+    internal: true
+  external:
+    driver: bridge
+"
+    } else {
+        "networks:
+  internal:
+    driver: bridge
+    internal: true
+"
+    };
 
     format!(
         "{header}\
@@ -68,20 +92,41 @@ services:
     cap_drop:
       - ALL
     networks:
-      - internal
-    volumes:
+{proxy_networks}    volumes:
       - type: bind
         source: ./egress-proxy.yaml
         target: /etc/envoy/envoy.yaml
         read_only: true
     command: [\"envoy\", \"-c\", \"/etc/envoy/envoy.yaml\"]
-
-networks:
-  internal:
-    driver: bridge
-    internal: true
-"
+{proxy_environment}
+{networks_block}"
     )
+}
+
+fn egress_proxy_environment(manifest: &Manifest<Draft>) -> String {
+    let mut bindings = Vec::new();
+    for cred in &manifest.credentials {
+        if cred.inject != Inject::EgressProxy {
+            continue;
+        }
+        let CredentialSource::Env { var } = &cred.source else {
+            continue;
+        };
+        let kekkai_name = format!(
+            "KEKKAI_CRED_{}",
+            cred.name.as_str().replace('-', "_").to_ascii_uppercase()
+        );
+        bindings.push(format!("      {kekkai_name}: ${{{}}}\n", var.as_str()));
+    }
+    if bindings.is_empty() {
+        String::new()
+    } else {
+        let mut out = String::from("    environment:\n");
+        for line in bindings {
+            out.push_str(&line);
+        }
+        out
+    }
 }
 
 fn sanitize_name(path: &str) -> String {

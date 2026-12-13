@@ -36,14 +36,14 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
         let header_ops = credential_headers(manifest, &egress.purpose);
         let _ = write!(
             routes,
-            "            - match:
-                prefix: \"/\"
-                headers:
-                  - name: \":authority\"
-                    string_match:
-                      exact: \"{host}\"
-              route:
-                cluster: {cluster}
+            "                        - match:
+                            prefix: \"/\"
+                            headers:
+                              - name: \":authority\"
+                                string_match:
+                                  exact: \"{host}\"
+                          route:
+                            cluster: {cluster}
 {header_ops}"
         );
     }
@@ -53,22 +53,22 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
     }
     if routes.is_empty() {
         routes.push_str(
-            "            - match:
-                prefix: \"/\"
-              direct_response:
-                status: 403
-                body:
-                  inline_string: \"kekkai: no egress hosts declared\"
+            "                        - match:
+                            prefix: \"/\"
+                          direct_response:
+                            status: 403
+                            body:
+                              inline_string: \"kekkai: no egress hosts declared\"
 ",
         );
     } else {
         routes.push_str(
-            "            - match:
-                prefix: \"/\"
-              direct_response:
-                status: 403
-                body:
-                  inline_string: \"kekkai: host not in egress allow list\"
+            "                        - match:
+                            prefix: \"/\"
+                          direct_response:
+                            status: 403
+                            body:
+                              inline_string: \"kekkai: host not in egress allow list\"
 ",
         );
     }
@@ -133,9 +133,14 @@ fn credential_headers(manifest: &Manifest<Draft>, purpose: &Purpose) -> String {
             "KEKKAI_CRED_{}",
             cred.name.as_str().replace('-', "_").to_ascii_uppercase()
         );
-        let _ = writeln!(
+        let _ = write!(
             out,
-            "              # kekkai: inject Authorization from Envoy env {env_name} at apply (value never written to disk)"
+            "                          request_headers_to_add:
+                            - header:
+                                key: Authorization
+                                value: \"Bearer %ENVIRONMENT({env_name})%\"
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+"
         );
     }
     out
