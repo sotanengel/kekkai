@@ -57,10 +57,14 @@ repos:
         pass_filenames: false
         stages: [pre-push]
 
+      # Same command as CI. -D index-failure fails the hook when the yanked
+      # check cannot read the index cache instead of skipping it. With Takumi
+      # Guard, that means the [source.takumi-guard] table from README.md is
+      # missing from your Cargo config.
       - id: cargo-deny
-        name: cargo deny check
+        name: cargo deny check (on index-failure, see README "Takumi Guard")
         language: system
-        entry: cargo deny --locked check
+        entry: cargo deny --locked check -D index-failure
         always_run: true
         pass_filenames: false
         stages: [pre-push]

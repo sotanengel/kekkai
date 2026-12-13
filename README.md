@@ -21,7 +21,8 @@ pre-commit install
 
 This installs both hook types. On commit: whitespace and file checks,
 `cargo fmt --check`, clippy, zizmor, and `pinact run --check`. On push:
-`cargo test --locked` and `cargo deny check`.
+`cargo test --locked` and `cargo deny --locked check -D index-failure`, the
+same command as CI.
 
 ### Checks
 
@@ -30,7 +31,7 @@ cargo fmt --all --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --all-features --locked
 cargo build --release --locked
-cargo deny --locked check
+cargo deny --locked check -D index-failure
 zizmor .github/
 pinact run --check
 pre-commit run --all-files
@@ -43,13 +44,23 @@ CI fetches crates through [Takumi Guard](https://shisho.dev/docs/ja/t/guard/quic
 in anonymous mode (`flatt-security/setup-takumi-guard-crates` without
 `bot-id`), so known-malicious crates are blocked before they are built.
 
-cargo-deny finds a replaced crates.io index only through a `[source.*]`
-table, so CI also adds the following to `$CARGO_HOME/config.toml`. Without it
-the yanked-crate check is skipped with an `index-failure` warning, which CI
-treats as an error. Add the same table to your own Cargo config if you use
-Takumi Guard locally:
+cargo-deny reads yanked flags from Cargo's index cache. It finds a replaced
+crates.io index only through a `[source.*]` table, and only when that table is
+in the same file as `[source.crates-io] replace-with`. The
+`[registries.takumi-guard]` table from the Takumi Guard setup is not enough,
+and a table in this repository's `.cargo/config.toml` is not read for this.
+Without it the yanked check cannot run, and `cargo deny --locked check -D
+index-failure` fails with `error[index-failure]` (plain `cargo deny check`
+would only warn and pass).
+
+If you use Takumi Guard locally, add this table to the Cargo config file that
+holds your `[source.crates-io]` table (usually `~/.cargo/config.toml`). CI adds
+the same table to `$CARGO_HOME/config.toml`.
 
 ```toml
 [source.takumi-guard]
 registry = "sparse+https://crates.flatt.tech/"
 ```
+
+Cargo keeps fetching through the same Guard index with this table, and
+blocking still works. Without Takumi Guard, nothing extra is needed.

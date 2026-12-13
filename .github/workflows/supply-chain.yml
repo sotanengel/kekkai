@@ -34,9 +34,10 @@ jobs:
       - uses: ./.github/actions/setup-rust
 
       # cargo-deny reads the yanked flags from Cargo's local index cache and
-      # finds a replaced crates.io index only through a [source.*] table, not
-      # through the [registries.takumi-guard] table that Takumi Guard writes.
-      # Without this table the yanked check is skipped with a warning.
+      # finds a replaced crates.io index only through a [source.*] table in the
+      # same file as [source.crates-io], not through the
+      # [registries.takumi-guard] table that Takumi Guard writes. Local
+      # developers add the same table (README.md, "Takumi Guard").
       - name: Let cargo-deny find the Takumi Guard index cache
         run: |
           set -euo pipefail
@@ -56,7 +57,8 @@ jobs:
           install -m 0755 "${name}/cargo-deny" "$RUNNER_TEMP/bin/cargo-deny"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      # -D index-failure turns a skipped yanked check into an error.
+      # Same command as the pre-push hook. -D index-failure turns a skipped
+      # yanked check into an error.
       - name: cargo deny check
         run: cargo deny --locked check -D index-failure
 
