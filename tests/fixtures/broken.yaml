@@ -1,0 +1,49 @@
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: broken-agent
+model:
+  provider: openai
+  name: gpt-5
+  credential: openai-key
+runtime:
+  backend: docker
+  image: example/agent:latest
+  resources:
+    timeout: 30m
+  filesystem:
+    mounts:
+      - path: ~/.ssh
+        mode: read-write
+  network:
+    egress:
+      - host: "*.example.com"
+        purpose: tool:mail-reader
+tools:
+  - name: mail-reader
+    source: mcp
+    command: "mail-mcp --all"
+    input_trust: untrusted
+    credentials: [gmail-token]
+  - name: slack-send
+    source: mcp
+    command: ["slack-mcp", "send"]
+    permissions:
+      network: egress-declared
+      irreversible: true
+    credentials: [slack-admin-token]
+credentials:
+  - name: openai-key
+    source: env
+    env: OPENAI_API_KEY
+    scope: model-api
+    inject: env
+  - name: gmail-token
+    source: env
+    env: GMAIL_TOKEN
+    scope: "gmail:full-access"
+  - name: slack-admin-token
+    source: env
+    env: SLACK_TOKEN
+    scope: "slack:admin"
+# limits が丸ごと欠落

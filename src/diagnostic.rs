@@ -1,0 +1,294 @@
+//! Rule IDs and diagnostics (design document sections 6.1 and 6.2).
+//!
+//! Every rule that the design document lists has an ID here, even when its
+//! check is not implemented yet, so that IDs stay stable and are never
+//! reused.
+
+use std::fmt;
+
+use crate::manifest::path::FieldPath;
+use crate::names;
+
+/// How serious a diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Severity {
+    /// The command fails.
+    Error,
+    /// Shown, but the command succeeds.
+    Warning,
+}
+
+impl Severity {
+    /// `error` or `warning`, as in JSON output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+        }
+    }
+}
+
+/// A check with a stable ID such as `HARNESS-E008`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RuleId {
+    /// E001: a tool's permissions exceed what the runtime declares.
+    ToolPermissionExceedsRuntime,
+    /// E002: an irreversible tool has no approval gate.
+    IrreversibleWithoutApproval,
+    /// E003: a credential scope is too broad.
+    CredentialScopeTooBroad,
+    /// E004: a destination is not declared as egress.
+    UndeclaredEgress,
+    /// E005: an egress host is a wildcard.
+    EgressWildcard,
+    /// E006: a dangerous directory is mounted.
+    DangerousMount,
+    /// E007: an untrusted reader shares the agent with an external sender.
+    UntrustedReaderWithExternalSender,
+    /// E008: a required limit is missing or not positive.
+    MissingLimit,
+    /// E009: a name reference does not resolve.
+    BrokenReference,
+    /// E010: a credential value is written in the manifest.
+    CredentialValueInManifest,
+    /// E011: a tool runs through a shell.
+    ShellCommand,
+    /// E012: a change adds an irreversible effect without approval.
+    NewApprovalBypass,
+    /// E013: the manifest exceeds its boundary.
+    BoundaryExceeded,
+    /// E014: a waiver has expired.
+    ExpiredWaiver,
+    /// W001: a credential is injected as an environment variable.
+    CredentialInjectedAsEnv,
+    /// W002: a credential is long-lived.
+    LongLivedCredential,
+    /// W003: the image tag is `latest`.
+    LatestImageTag,
+    /// W004: `approvals.default` is `none`.
+    ApprovalsDisabled,
+    /// W005: the workspace is writable and an untrusted tool exists.
+    WritableWorkspaceWithUntrustedTool,
+    /// W006: the cost limit is extremely high.
+    CostLimitTooHigh,
+    /// W007: a vault reference cannot be resolved.
+    UnresolvedVaultRef,
+    /// W008: no boundary is configured.
+    BoundaryNotConfigured,
+}
+
+impl RuleId {
+    /// Every rule, in ID order.
+    pub const ALL: &'static [Self] = &[
+        Self::ToolPermissionExceedsRuntime,
+        Self::IrreversibleWithoutApproval,
+        Self::CredentialScopeTooBroad,
+        Self::UndeclaredEgress,
+        Self::EgressWildcard,
+        Self::DangerousMount,
+        Self::UntrustedReaderWithExternalSender,
+        Self::MissingLimit,
+        Self::BrokenReference,
+        Self::CredentialValueInManifest,
+        Self::ShellCommand,
+        Self::NewApprovalBypass,
+        Self::BoundaryExceeded,
+        Self::ExpiredWaiver,
+        Self::CredentialInjectedAsEnv,
+        Self::LongLivedCredential,
+        Self::LatestImageTag,
+        Self::ApprovalsDisabled,
+        Self::WritableWorkspaceWithUntrustedTool,
+        Self::CostLimitTooHigh,
+        Self::UnresolvedVaultRef,
+        Self::BoundaryNotConfigured,
+    ];
+
+    /// The ID without the prefix, such as `E008`.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ToolPermissionExceedsRuntime => "E001",
+            Self::IrreversibleWithoutApproval => "E002",
+            Self::CredentialScopeTooBroad => "E003",
+            Self::UndeclaredEgress => "E004",
+            Self::EgressWildcard => "E005",
+            Self::DangerousMount => "E006",
+            Self::UntrustedReaderWithExternalSender => "E007",
+            Self::MissingLimit => "E008",
+            Self::BrokenReference => "E009",
+            Self::CredentialValueInManifest => "E010",
+            Self::ShellCommand => "E011",
+            Self::NewApprovalBypass => "E012",
+            Self::BoundaryExceeded => "E013",
+            Self::ExpiredWaiver => "E014",
+            Self::CredentialInjectedAsEnv => "W001",
+            Self::LongLivedCredential => "W002",
+            Self::LatestImageTag => "W003",
+            Self::ApprovalsDisabled => "W004",
+            Self::WritableWorkspaceWithUntrustedTool => "W005",
+            Self::CostLimitTooHigh => "W006",
+            Self::UnresolvedVaultRef => "W007",
+            Self::BoundaryNotConfigured => "W008",
+        }
+    }
+
+    /// The default severity: `E` rules are errors, `W` rules warnings.
+    #[must_use]
+    pub const fn severity(self) -> Severity {
+        match self {
+            Self::CredentialInjectedAsEnv
+            | Self::LongLivedCredential
+            | Self::LatestImageTag
+            | Self::ApprovalsDisabled
+            | Self::WritableWorkspaceWithUntrustedTool
+            | Self::CostLimitTooHigh
+            | Self::UnresolvedVaultRef
+            | Self::BoundaryNotConfigured => Severity::Warning,
+            _ => Severity::Error,
+        }
+    }
+
+    /// A one-line Japanese headline.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::ToolPermissionExceedsRuntime => "toolの権限がruntimeの宣言を超えています",
+            Self::IrreversibleWithoutApproval => "irreversibleなtoolに承認ゲートがありません",
+            Self::CredentialScopeTooBroad => "credentialのスコープが広すぎます",
+            Self::UndeclaredEgress => "egressに宣言されていない接続先があります",
+            Self::EgressWildcard => "egressのホストがワイルドカードです",
+            Self::DangerousMount => "危険なディレクトリをマウントしています",
+            Self::UntrustedReaderWithExternalSender => {
+                "untrusted入力の読み手と外部送信toolが同居しています"
+            }
+            Self::MissingLimit => "コストまたは時間の上限が設定されていません",
+            Self::BrokenReference => "宣言内の名前参照が解決できません",
+            Self::CredentialValueInManifest => "credentialの値が宣言に直接書かれています",
+            Self::ShellCommand => "toolがシェル経由で実行されます",
+            Self::NewApprovalBypass => "承認なしで実行できる不可逆な作用が追加されます",
+            Self::BoundaryExceeded => "宣言がboundaryを超えています",
+            Self::ExpiredWaiver => "期限切れのwaiverがあります",
+            Self::CredentialInjectedAsEnv => "credentialを環境変数で注入しています",
+            Self::LongLivedCredential => "long-livedなcredentialがあります",
+            Self::LatestImageTag => "イメージのタグがlatestです",
+            Self::ApprovalsDisabled => "承認の既定（approvals.default）がnoneです",
+            Self::WritableWorkspaceWithUntrustedTool => {
+                "workspaceが書き込み可能でuntrustedなtoolがあります"
+            }
+            Self::CostLimitTooHigh => "コスト上限が極端に大きい値です",
+            Self::UnresolvedVaultRef => "vault-refを解決できません",
+            Self::BoundaryNotConfigured => "boundaryが設定されていません",
+        }
+    }
+
+    /// Reads a full ID such as `HARNESS-E005`.
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        let code = id.strip_prefix(names::RULE_ID_PREFIX)?.strip_prefix('-')?;
+        Self::ALL.iter().copied().find(|rule| rule.code() == code)
+    }
+}
+
+impl fmt::Display for RuleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", names::RULE_ID_PREFIX, self.code())
+    }
+}
+
+/// One finding of a rule: ID, severity, place, reason, and fix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// The rule.
+    pub rule: RuleId,
+    /// Error or warning.
+    pub severity: Severity,
+    /// The field at fault, in the canonical indexed form.
+    pub path: FieldPath,
+    /// Why it is a problem, naming the offending value.
+    pub message: String,
+    /// A concrete rewrite of the manifest.
+    pub fix: String,
+}
+
+impl Diagnostic {
+    /// Creates a diagnostic with the rule's default severity.
+    #[must_use]
+    pub fn new(
+        rule: RuleId,
+        path: FieldPath,
+        message: impl Into<String>,
+        fix: impl Into<String>,
+    ) -> Self {
+        Self {
+            rule,
+            severity: rule.severity(),
+            path,
+            message: message.into(),
+            fix: fix.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{RuleId, Severity};
+
+    #[test]
+    fn ids_have_the_harness_prefix() {
+        assert_eq!(RuleId::MissingLimit.to_string(), "HARNESS-E008");
+        assert_eq!(RuleId::ShellCommand.to_string(), "HARNESS-E011");
+        assert_eq!(RuleId::BoundaryNotConfigured.to_string(), "HARNESS-W008");
+        assert_eq!(RuleId::ExpiredWaiver.to_string(), "HARNESS-E014");
+    }
+
+    #[test]
+    fn every_rule_of_the_design_document_has_a_unique_id() {
+        let codes: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.code()).collect();
+        let expected: Vec<String> = (1..=14)
+            .map(|n| format!("E{n:03}"))
+            .chain((1..=8).map(|n| format!("W{n:03}")))
+            .collect();
+        assert_eq!(codes, expected);
+        assert_eq!(codes.iter().collect::<HashSet<_>>().len(), codes.len());
+    }
+
+    #[test]
+    fn severity_follows_the_letter() {
+        for rule in RuleId::ALL {
+            let expected = if rule.code().starts_with('E') {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            assert_eq!(rule.severity(), expected, "{rule}");
+            assert!(!rule.title().is_empty(), "{rule}");
+        }
+    }
+
+    #[test]
+    fn parse_reads_full_ids_only() {
+        for rule in RuleId::ALL {
+            assert_eq!(RuleId::parse(&rule.to_string()), Some(*rule));
+        }
+        for id in [
+            "E005",
+            "HARNESS-E999",
+            "harness-e005",
+            "HARNESS-E05",
+            "",
+            "HARNESS-",
+        ] {
+            assert_eq!(RuleId::parse(id), None, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn severity_spelling_matches_json_output() {
+        assert_eq!(Severity::Error.as_str(), "error");
+        assert_eq!(Severity::Warning.as_str(), "warning");
+    }
+}

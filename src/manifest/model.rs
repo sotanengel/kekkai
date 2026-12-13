@@ -1,0 +1,711 @@
+//! The typed manifest model (design document section 3.2).
+//!
+//! Permission-related settings are enums or checked newtypes, never bare
+//! strings or booleans. Conditional fields live inside the variant that
+//! needs them, so a credential read from the environment always has a
+//! variable name and a short-lived credential always has a TTL.
+//!
+//! Two defects have rule IDs instead of being schema errors: missing limits
+//! (`HARNESS-E008`) and a tool command written as a shell string
+//! (`HARNESS-E011`). A [`Manifest<Draft>`] can hold them so that every rule
+//! can report on the same model. A [`Manifest<Complete>`] cannot, and is
+//! what later stages that act on the manifest take.
+
+use std::fmt;
+
+use super::interpolation::{EnvVarName, Text};
+use super::path::FieldPath;
+use super::values::{ByteSize, Cpus, Date, Duration, Host, Image, Name, Port, Url, Usd};
+use crate::diagnostic::RuleId;
+
+/// An enum whose values are spelled as fixed words in the manifest.
+pub trait Keyword: Copy + Sized + 'static {
+    /// Every value with its spelling, in the order of the design document.
+    const ALL: &'static [(Self, &'static str)];
+
+    /// The spelling used in the manifest.
+    fn as_str(self) -> &'static str;
+}
+
+macro_rules! keyword_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $( $(#[$variant_meta:meta])* $variant:ident => $text:literal, )+
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $( $(#[$variant_meta])* $variant, )+
+        }
+
+        impl Keyword for $name {
+            const ALL: &'static [(Self, &'static str)] = &[ $( (Self::$variant, $text), )+ ];
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $text, )+
+                }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+/// Which defects a [`Manifest`] can represent.
+pub trait Phase: sealed::Sealed + fmt::Debug + Clone + PartialEq {
+    /// How `limits` is held.
+    type Limits: fmt::Debug + Clone + PartialEq;
+    /// How a local or MCP tool's `command` is held.
+    type Command: fmt::Debug + Clone + PartialEq;
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::Draft {}
+    impl Sealed for super::Complete {}
+}
+
+/// A manifest that passed the schema but may still break rules that have
+/// IDs: `limits` may be missing or partial, and commands may be strings.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Draft {}
+
+/// A manifest whose required limits are present and whose commands are all
+/// argument vectors.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Complete {}
+
+impl Phase for Draft {
+    type Limits = Option<DraftLimits>;
+    type Command = CommandSpec;
+}
+
+impl Phase for Complete {
+    type Limits = Limits;
+    type Command = Argv;
+}
+
+/// A whole manifest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Manifest<P: Phase> {
+    /// `metadata`.
+    pub metadata: Metadata,
+    /// `model`.
+    pub model: Model,
+    /// `runtime`.
+    pub runtime: Runtime,
+    /// `tools`; empty by default.
+    pub tools: Vec<Tool<P>>,
+    /// `credentials`; empty by default.
+    pub credentials: Vec<Credential>,
+    /// `approvals`.
+    pub approvals: Approvals,
+    /// `limits`.
+    pub limits: P::Limits,
+    /// `verification`; empty by default.
+    pub verification: Verification,
+    /// `boundary`; `None` when the manifest has no boundary reference.
+    pub boundary: Option<BoundaryRef>,
+    /// `waivers`; empty by default.
+    pub waivers: Vec<Waiver>,
+}
+
+/// `metadata`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Metadata {
+    /// The environment's identifier.
+    pub name: Name,
+    /// A human description; empty by default.
+    pub description: Text,
+}
+
+keyword_enum! {
+    /// `model.provider`.
+    pub enum Provider {
+        /// `openai`.
+        OpenAi => "openai",
+        /// `anthropic`.
+        Anthropic => "anthropic",
+        /// `local`.
+        Local => "local",
+        /// `custom`.
+        Custom => "custom",
+    }
+}
+
+/// `model`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Model {
+    /// The provider.
+    pub provider: Provider,
+    /// The model name.
+    pub name: Text,
+    /// The credential used for the model API. Present unless the provider is
+    /// `local`, where it is optional.
+    pub credential: Option<Name>,
+    /// The endpoint of a `custom` provider. Never present for others.
+    pub endpoint: Option<Url>,
+}
+
+keyword_enum! {
+    /// `runtime.backend`.
+    pub enum Backend {
+        /// `docker`, the only backend of this version.
+        Docker => "docker",
+    }
+}
+
+/// `runtime`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Runtime {
+    /// Where the environment is applied.
+    pub backend: Backend,
+    /// The agent's container image.
+    pub image: Image,
+    /// `runtime.resources`.
+    pub resources: Resources,
+    /// `runtime.filesystem`.
+    pub filesystem: Filesystem,
+    /// `runtime.network`.
+    pub network: Network,
+}
+
+/// `runtime.resources`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resources {
+    /// CPU quota; `"1"` by default.
+    pub cpu: Cpus,
+    /// Memory limit; `2Gi` by default.
+    pub memory: ByteSize,
+    /// The time limit of one task. Required.
+    pub timeout: Duration,
+}
+
+/// `runtime.filesystem`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filesystem {
+    /// The agent's work area.
+    pub workspace: Workspace,
+    /// Extra mounts; none by default.
+    pub mounts: Vec<Mount>,
+    /// The tmpfs size; `512Mi` by default.
+    pub tmp_size: ByteSize,
+}
+
+keyword_enum! {
+    /// File system access of the workspace or of a tool.
+    pub enum FsAccess {
+        /// `none`.
+        NoAccess => "none",
+        /// `read-only`.
+        ReadOnly => "read-only",
+        /// `read-write`.
+        ReadWrite => "read-write",
+    }
+}
+
+/// `runtime.filesystem.workspace`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Workspace {
+    /// Path relative to the manifest; `./workspace` by default.
+    pub path: Text,
+    /// Access; `read-write` by default.
+    pub mode: FsAccess,
+}
+
+keyword_enum! {
+    /// `runtime.filesystem.mounts[].mode`.
+    pub enum MountMode {
+        /// `read-only`, the default.
+        ReadOnly => "read-only",
+        /// `read-write`.
+        ReadWrite => "read-write",
+    }
+}
+
+/// One of `runtime.filesystem.mounts`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mount {
+    /// Path relative to the manifest.
+    pub path: Text,
+    /// Access; `read-only` by default.
+    pub mode: MountMode,
+}
+
+keyword_enum! {
+    /// `runtime.network.dns`.
+    pub enum Dns {
+        /// `restricted`, the default: only declared egress hosts resolve.
+        Restricted => "restricted",
+        /// `open`.
+        Open => "open",
+    }
+}
+
+/// `runtime.network`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Network {
+    /// Allowed destinations; none by default, meaning no outside access.
+    pub egress: Vec<Egress>,
+    /// Name resolution.
+    pub dns: Dns,
+}
+
+/// Why an egress destination is allowed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purpose {
+    /// `model-api`.
+    ModelApi,
+    /// `tool:<name>`.
+    Tool(Name),
+}
+
+impl fmt::Display for Purpose {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ModelApi => f.write_str("model-api"),
+            Self::Tool(name) => write!(f, "tool:{name}"),
+        }
+    }
+}
+
+/// One of `runtime.network.egress`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Egress {
+    /// The destination host.
+    pub host: Host,
+    /// The destination port; 443 by default.
+    pub port: Port,
+    /// Why the destination is needed.
+    pub purpose: Purpose,
+}
+
+/// A command as an argument vector: a program and its arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Argv {
+    /// The program; never empty.
+    pub program: Text,
+    /// The arguments, passed without a shell.
+    pub args: Vec<Text>,
+}
+
+/// A tool command as written in a [`Draft`] manifest.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommandSpec {
+    /// An argument vector, as required.
+    Argv(Argv),
+    /// A single string, which would run through a shell (`HARNESS-E011`).
+    Shell(Text),
+}
+
+/// How a tool is reached, with the fields its `source` requires.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolSource<C> {
+    /// `source: mcp` with its `command`.
+    Mcp {
+        /// The command that starts the MCP server.
+        command: C,
+    },
+    /// `source: local` with its `command`.
+    Local {
+        /// The command that runs the tool.
+        command: C,
+    },
+    /// `source: http` with its `url`.
+    Http {
+        /// The endpoint.
+        url: Url,
+    },
+}
+
+keyword_enum! {
+    /// The `source` spelling of a [`ToolSource`].
+    pub enum ToolSourceKind {
+        /// `mcp`.
+        Mcp => "mcp",
+        /// `local`.
+        Local => "local",
+        /// `http`.
+        Http => "http",
+    }
+}
+
+impl<C> ToolSource<C> {
+    /// The `source` value.
+    #[must_use]
+    pub fn kind(&self) -> ToolSourceKind {
+        match self {
+            Self::Mcp { .. } => ToolSourceKind::Mcp,
+            Self::Local { .. } => ToolSourceKind::Local,
+            Self::Http { .. } => ToolSourceKind::Http,
+        }
+    }
+}
+
+keyword_enum! {
+    /// `tools[].permissions.network`.
+    pub enum NetworkAccess {
+        /// `none`, the default.
+        NoNetwork => "none",
+        /// `egress-declared`.
+        EgressDeclared => "egress-declared",
+    }
+}
+
+/// `tools[].permissions.irreversible`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Reversibility {
+    /// `false`, the default.
+    Reversible,
+    /// `true`: deletes, pays, or sends outside.
+    Irreversible,
+}
+
+/// `tools[].permissions`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolPermissions {
+    /// File system access; `none` by default.
+    pub filesystem: FsAccess,
+    /// Network access; `none` by default.
+    pub network: NetworkAccess,
+    /// Whether effects can be undone; reversible by default.
+    pub irreversible: Reversibility,
+}
+
+keyword_enum! {
+    /// `tools[].input_trust`.
+    pub enum InputTrust {
+        /// `trusted`.
+        Trusted => "trusted",
+        /// `untrusted`, the default.
+        Untrusted => "untrusted",
+    }
+}
+
+keyword_enum! {
+    /// `tools[].approval`.
+    pub enum Approval {
+        /// `required`.
+        Required => "required",
+        /// `none`, the default.
+        NotRequired => "none",
+    }
+}
+
+/// A credential scope. Free text, but static so that rules can inspect it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Scope(pub String);
+
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// One of `tools`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tool<P: Phase> {
+    /// Unique name.
+    pub name: Name,
+    /// `source` with `command` or `url`.
+    pub source: ToolSource<P::Command>,
+    /// `permissions`.
+    pub permissions: ToolPermissions,
+    /// Trust in what the tool reads; `untrusted` by default.
+    pub input_trust: InputTrust,
+    /// Names of the credentials handed to the tool; none by default.
+    pub credentials: Vec<Name>,
+    /// Whether a person approves each call; `none` by default.
+    pub approval: Approval,
+    /// Scopes the tool needs; none by default.
+    pub requires_scope: Vec<Scope>,
+    /// A human description; empty by default.
+    pub description: Text,
+}
+
+/// Where a credential's value comes from, with the field that locates it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CredentialSource {
+    /// `source: env` with `env`.
+    Env {
+        /// The variable that holds the value.
+        var: EnvVarName,
+    },
+    /// `source: file` with `path`.
+    File {
+        /// The file that holds the value.
+        path: Text,
+    },
+    /// `source: vault-ref` with `ref`.
+    VaultRef {
+        /// The reference string.
+        reference: Text,
+    },
+}
+
+keyword_enum! {
+    /// The `source` spelling of a [`CredentialSource`].
+    pub enum CredentialSourceKind {
+        /// `env`.
+        Env => "env",
+        /// `file`.
+        File => "file",
+        /// `vault-ref`.
+        VaultRef => "vault-ref",
+    }
+}
+
+keyword_enum! {
+    /// The `lifetime` spelling of a [`Lifetime`].
+    pub enum LifetimeKind {
+        /// `session`.
+        Session => "session",
+        /// `short-lived`.
+        ShortLived => "short-lived",
+        /// `long-lived`.
+        LongLived => "long-lived",
+    }
+}
+
+/// `credentials[].lifetime`, with the TTL a short-lived credential needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lifetime {
+    /// `session`, the default.
+    Session,
+    /// `short-lived` with `max_ttl`.
+    ShortLived {
+        /// The longest time a token may live.
+        max_ttl: Duration,
+    },
+    /// `long-lived`.
+    LongLived,
+}
+
+keyword_enum! {
+    /// `credentials[].inject`.
+    pub enum Inject {
+        /// `egress-proxy`, the default.
+        EgressProxy => "egress-proxy",
+        /// `env`.
+        Env => "env",
+        /// `file`.
+        File => "file",
+    }
+}
+
+/// One of `credentials`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Credential {
+    /// Unique name.
+    pub name: Name,
+    /// Where the value comes from.
+    pub source: CredentialSource,
+    /// The declared scope.
+    pub scope: Scope,
+    /// How long the value lives.
+    pub lifetime: Lifetime,
+    /// How the value reaches its user.
+    pub inject: Inject,
+}
+
+keyword_enum! {
+    /// `approvals.default`.
+    pub enum ApprovalDefault {
+        /// `required-for-irreversible`, the default.
+        RequiredForIrreversible => "required-for-irreversible",
+        /// `required-for-all`.
+        RequiredForAll => "required-for-all",
+        /// `none`.
+        Disabled => "none",
+    }
+}
+
+/// `approvals`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Approvals {
+    /// The default gate.
+    pub default: ApprovalDefault,
+    /// Approver identifiers; none by default.
+    pub approvers: Vec<Text>,
+    /// How long an approval may wait; `24h` by default.
+    pub timeout: Duration,
+}
+
+/// `limits` as written, before rule `HARNESS-E008` is applied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftLimits {
+    /// `limits.cost`.
+    pub cost: DraftCostLimits,
+    /// `limits.time`.
+    pub time: DraftTimeLimits,
+    /// `limits.tool_calls`.
+    pub tool_calls: ToolCallLimits,
+}
+
+/// `limits.cost` as written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftCostLimits {
+    /// Required by rule `HARNESS-E008`.
+    pub per_task_usd: Option<Usd>,
+    /// Optional.
+    pub per_day_usd: Option<Usd>,
+}
+
+/// `limits.time` as written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftTimeLimits {
+    /// Required by rule `HARNESS-E008`.
+    pub per_task: Option<Duration>,
+}
+
+/// `limits.tool_calls`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCallLimits {
+    /// Calls per task; 200 by default.
+    pub per_task: u32,
+}
+
+/// `limits` with the required values present.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Limits {
+    /// `limits.cost`.
+    pub cost: CostLimits,
+    /// `limits.time`.
+    pub time: TimeLimits,
+    /// `limits.tool_calls`.
+    pub tool_calls: ToolCallLimits,
+}
+
+/// `limits.cost` with the per-task limit present.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CostLimits {
+    /// Cost limit of one task.
+    pub per_task_usd: Usd,
+    /// Cost limit of one day.
+    pub per_day_usd: Option<Usd>,
+}
+
+/// `limits.time` with the per-task limit present.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimeLimits {
+    /// Time limit of one task.
+    pub per_task: Duration,
+}
+
+/// `verification`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Verification {
+    /// Directory of policy unit tests.
+    pub policy_tests: Option<Text>,
+    /// Directory of injection tests.
+    pub injection_tests: Option<Text>,
+    /// The eval hook.
+    pub eval: Option<Eval>,
+}
+
+/// `verification.eval`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Eval {
+    /// The command that runs the evaluation.
+    pub command: Argv,
+    /// Whether a plan that adds permissions needs a passing eval; `true` by
+    /// default.
+    pub required_on_permission_increase: bool,
+}
+
+/// `boundary`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundaryRef {
+    /// Path of the boundary file, relative to the manifest.
+    pub reference: Text,
+}
+
+/// One of `waivers`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Waiver {
+    /// The rule being waived.
+    pub rule: RuleId,
+    /// The field the waiver applies to.
+    pub path: FieldPath,
+    /// Why the rule is waived.
+    pub reason: String,
+    /// The last day the waiver applies.
+    pub expires: Date,
+    /// Who approved it.
+    pub approved_by: String,
+}
+
+impl Manifest<Draft> {
+    /// The same manifest as [`Complete`], or `None` while `limits` lacks a
+    /// required value or a command is a shell string.
+    ///
+    /// This only removes the representable defects. It does not run the
+    /// rules; callers that act on the manifest must also require that the
+    /// rules reported no errors.
+    #[must_use]
+    pub fn to_complete(&self) -> Option<Manifest<Complete>> {
+        let limits = self.limits.as_ref()?;
+        let limits = Limits {
+            cost: CostLimits {
+                per_task_usd: limits.cost.per_task_usd?,
+                per_day_usd: limits.cost.per_day_usd,
+            },
+            time: TimeLimits {
+                per_task: limits.time.per_task?,
+            },
+            tool_calls: limits.tool_calls.clone(),
+        };
+        let tools = self
+            .tools
+            .iter()
+            .map(Tool::to_complete)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Manifest {
+            metadata: self.metadata.clone(),
+            model: self.model.clone(),
+            runtime: self.runtime.clone(),
+            tools,
+            credentials: self.credentials.clone(),
+            approvals: self.approvals.clone(),
+            limits,
+            verification: self.verification.clone(),
+            boundary: self.boundary.clone(),
+            waivers: self.waivers.clone(),
+        })
+    }
+}
+
+impl Tool<Draft> {
+    fn to_complete(&self) -> Option<Tool<Complete>> {
+        let argv = |command: &CommandSpec| match command {
+            CommandSpec::Argv(argv) => Some(argv.clone()),
+            CommandSpec::Shell(_) => None,
+        };
+        let source = match &self.source {
+            ToolSource::Mcp { command } => ToolSource::Mcp {
+                command: argv(command)?,
+            },
+            ToolSource::Local { command } => ToolSource::Local {
+                command: argv(command)?,
+            },
+            ToolSource::Http { url } => ToolSource::Http { url: url.clone() },
+        };
+        Some(Tool {
+            name: self.name.clone(),
+            source,
+            permissions: self.permissions.clone(),
+            input_trust: self.input_trust,
+            credentials: self.credentials.clone(),
+            approval: self.approval,
+            requires_scope: self.requires_scope.clone(),
+            description: self.description.clone(),
+        })
+    }
+}

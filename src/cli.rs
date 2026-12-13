@@ -1,19 +1,110 @@
 //! Command-line interface definition.
+//!
+//! Help text is Japanese, like the design document; clap's own fixed phrases
+//! (`Usage:`, `Print help`) stay as clap writes them.
 
-use clap::{CommandFactory as _, Parser, Subcommand};
+use std::path::PathBuf;
+
+use clap::{Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
+
+use crate::names;
+use crate::output::Verbosity;
 
 /// Generate and inspect a default-deny sandbox for AI agents from a declarative manifest.
 #[derive(Debug, Parser)]
-#[command(name = "kekkai", version, arg_required_else_help = true)]
+#[command(
+    name = names::COMMAND,
+    version,
+    about = "宣言ファイルから、AIエージェント用のデフォルト拒否の実行環境を生成・検査する",
+    arg_required_else_help = true
+)]
 pub struct Cli {
+    /// Flags shared by every subcommand (design document section 2.2).
+    #[command(flatten)]
+    pub global: GlobalArgs,
+
+    /// The subcommand.
     #[command(subcommand)]
     pub command: Command,
+}
+
+/// Flags accepted before or after any subcommand.
+#[derive(Debug, Args)]
+pub struct GlobalArgs {
+    /// The manifest path; searched upward from the working directory if absent.
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        help = "宣言ファイルのパス（省略時はカレントから親方向に harness.yaml を探索）"
+    )]
+    pub file: Option<PathBuf>,
+
+    /// Output format.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value_t = Format::Human,
+        help = "出力形式"
+    )]
+    pub format: Format,
+
+    /// Disables color; `NO_COLOR` does the same.
+    #[arg(
+        long,
+        global = true,
+        help = "色付けを無効にする（環境変数 NO_COLOR でも無効化）"
+    )]
+    pub no_color: bool,
+
+    /// Prints errors only.
+    #[arg(
+        long,
+        global = true,
+        conflicts_with = "verbose",
+        help = "エラー以外を出力しない"
+    )]
+    pub quiet: bool,
+
+    /// Also prints the rules that passed.
+    #[arg(long, global = true, help = "検査の詳細（通過したルールも）を表示する")]
+    pub verbose: bool,
+}
+
+impl GlobalArgs {
+    /// `--quiet` and `--verbose` as one value; clap rejects both together.
+    #[must_use]
+    pub const fn verbosity(&self) -> Verbosity {
+        if self.quiet {
+            Verbosity::Quiet
+        } else if self.verbose {
+            Verbosity::Verbose
+        } else {
+            Verbosity::Normal
+        }
+    }
+}
+
+/// `--format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Format {
+    /// Text for people.
+    #[value(help = "人が読む形式")]
+    Human,
+    /// One JSON document on stdout.
+    #[value(help = "機械可読なJSON（標準出力に1文書）")]
+    Json,
 }
 
 /// Subcommands, in the order of the design document (section 2.1).
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Print the version
+    /// Checks the manifest's syntax and schema only.
+    #[command(about = "宣言ファイルの構文・スキーマ検査のみ行う")]
+    Validate,
+    /// Prints the version.
+    #[command(about = "バージョン表示")]
     Version,
 }
 

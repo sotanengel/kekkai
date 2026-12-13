@@ -1,0 +1,98 @@
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: doc-summarizer
+  description: 社内文書検索と要約。外部送信は承認必須。
+
+model:
+  provider: anthropic        # openai | anthropic | local | custom
+  name: claude-sonnet-4-5
+  # credentialはcredential宣言を参照する。ここに鍵は書かない
+  credential: anthropic-api-key
+
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    cpu: "1"
+    memory: 2Gi
+    timeout: 30m             # 1タスクの上限時間。必須
+  filesystem:
+    workspace:
+      path: ./workspace
+      mode: read-write       # read-only | read-write | none
+    mounts:
+      - path: ./docs
+        mode: read-only
+    tmp_size: 512Mi
+  network:
+    egress:
+      - host: api.anthropic.com
+        port: 443
+        purpose: model-api
+      - host: slack.com
+        port: 443
+        purpose: tool:slack-draft
+    dns: restricted          # restricted | open。既定restricted
+
+tools:
+  - name: doc-search
+    source: mcp              # mcp | local | http
+    command: ["doc-search-mcp", "--readonly"]
+    permissions:
+      filesystem: read-only
+      network: none
+      irreversible: false
+    input_trust: trusted     # trusted | untrusted
+    credentials: []
+  - name: slack-draft
+    source: mcp
+    command: ["slack-mcp"]
+    permissions:
+      filesystem: none
+      network: egress-declared
+      irreversible: true     # 外部送信に相当する
+    input_trust: trusted
+    credentials: [slack-bot-token]
+    approval: required       # required | none。irreversible=trueなら必須
+
+credentials:
+  - name: anthropic-api-key
+    source: env              # env | file | vault-ref
+    env: ANTHROPIC_API_KEY
+    scope: model-api
+    lifetime: session        # session | short-lived | long-lived
+    inject: egress-proxy     # egress-proxy | env | file
+  - name: slack-bot-token
+    source: env
+    env: SLACK_BOT_TOKEN
+    scope: "slack:chat:write:draft-only"
+    lifetime: short-lived
+    max_ttl: 1h
+    inject: egress-proxy
+
+approvals:
+  default: required-for-irreversible
+  approvers: ["team:platform"]
+  timeout: 24h
+
+limits:
+  cost:
+    per_task_usd: 2.00       # 必須
+    per_day_usd: 50.00
+  time:
+    per_task: 30m            # 必須
+  tool_calls:
+    per_task: 200
+
+verification:
+  policy_tests: ./tests/policy/
+  injection_tests: ./tests/injection/
+  eval:
+    command: ["promptfoo", "eval", "-c", "eval.yaml"]
+    required_on_permission_increase: true
+
+boundary:
+  ref: ./boundary.yaml       # §3.2.7。組織・チームの上限。planでsubset解析する
+
+waivers: []                  # §6.4。例外許可は理由と期限つきでここに書く
