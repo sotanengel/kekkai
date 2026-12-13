@@ -283,11 +283,23 @@ fn last_key(path: &FieldPath) -> String {
     }
 }
 
+/// The path as the subject of a sentence: `最上位` for the root, and a
+/// space before the particle that follows a path such as `tools[0]`.
 fn place(path: &FieldPath) -> String {
     if path.is_root() {
         "最上位".to_owned()
     } else {
-        path.to_string()
+        format!("{path} ")
+    }
+}
+
+/// `text` followed by a space when it ends in an ASCII character, so that
+/// a Japanese particle does not stick to a quoted value or a number.
+fn before_particle(text: &str) -> String {
+    if text.ends_with(|c: char| c.is_ascii_graphic()) {
+        format!("{text} ")
+    } else {
+        text.to_owned()
     }
 }
 
@@ -355,7 +367,7 @@ fn type_mismatch(node: &Node, path: &FieldPath, expected: &str, example: &str) -
         Some(node.location),
         format!(
             "{expected}が必要ですが、{}が書かれています。",
-            describe(node)
+            before_particle(&describe(node))
         ),
         fix,
     )

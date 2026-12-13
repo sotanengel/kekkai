@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use serde::{Serialize, Serializer};
+
 /// One step of a [`FieldPath`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Segment {
@@ -77,8 +79,28 @@ impl FieldPath {
     /// when it has no name or its name is all digits, which would read as
     /// an index.
     #[must_use]
-    pub fn to_named_string(&self, _name_of: impl Fn(&str, usize) -> Option<String>) -> String {
-        self.to_string()
+    pub fn to_named_string(&self, name_of: impl Fn(&str, usize) -> Option<String>) -> String {
+        let mut text = String::new();
+        for (i, segment) in self.0.iter().enumerate() {
+            match segment {
+                Segment::Field(name) if i == 0 => text.push_str(name),
+                Segment::Field(name) => {
+                    text.push('.');
+                    text.push_str(name);
+                }
+                Segment::Index(index) => {
+                    let name = match (i, self.0.first()) {
+                        (1, Some(Segment::Field(section))) => name_of(section, *index)
+                            .filter(|name| !name.bytes().all(|b| b.is_ascii_digit())),
+                        _ => None,
+                    };
+                    text.push('[');
+                    text.push_str(&name.unwrap_or_else(|| index.to_string()));
+                    text.push(']');
+                }
+            }
+        }
+        text
     }
 
     /// Reads the canonical form: `name`, `name.child`, and `name[0]` steps.
@@ -153,6 +175,12 @@ impl fmt::Display for FieldPath {
             }
         }
         Ok(())
+    }
+}
+
+impl Serialize for FieldPath {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 

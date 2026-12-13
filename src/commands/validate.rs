@@ -121,22 +121,35 @@ pub fn validate_bytes(file: PathBuf, bytes: &[u8]) -> Report {
     };
     Report {
         file: Some(file),
-        hash: None,
+        hash: Some(ManifestHash::of(bytes)),
         outcome,
     }
 }
 
 /// Resolves the places a diagnostic points at.
 fn finding(parsed: &ParsedManifest, diagnostic: Diagnostic) -> Finding {
+    let place = |path: &FieldPath| Place {
+        path: path.clone(),
+        label: path.to_named_string(|section, index| element_name(parsed, section, index)),
+        location: parsed.source_map.locate(path),
+    };
     Finding {
-        place: Place {
-            path: diagnostic.path.clone(),
-            label: diagnostic.path.to_string(),
-            location: parsed.source_map.locate(&diagnostic.path),
-        },
-        related: Vec::new(),
+        place: place(&diagnostic.path),
+        related: diagnostic.related.iter().map(place).collect(),
         diagnostic,
     }
+}
+
+/// The name of element `index` of the top-level array `section`, for the
+/// arrays whose elements have names.
+fn element_name(parsed: &ParsedManifest, section: &str, index: usize) -> Option<String> {
+    let manifest = &parsed.manifest;
+    let name = match section {
+        "tools" => &manifest.tools.get(index)?.name,
+        "credentials" => &manifest.credentials.get(index)?.name,
+        _ => return None,
+    };
+    Some(name.to_string())
 }
 
 /// Locates, reads, and validates the manifest.

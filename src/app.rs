@@ -83,9 +83,14 @@ where
 
 /// Writes rendered output and returns the exit code.
 ///
-/// A failed stdout write turns success into failure but never hides an
-/// existing failure, whose code says more.
+/// A failed rendering or stdout write turns success into failure but never
+/// hides an existing failure, whose code says more.
 fn emit(rendered: &Rendered, exit: Exit, stdout: &mut dyn Write, stderr: &mut dyn Write) -> Exit {
+    let exit = if rendered.failed && exit == Exit::Success {
+        Exit::Failure
+    } else {
+        exit
+    };
     if !rendered.stderr.is_empty() {
         // The exit code still reports the outcome if stderr is unwritable.
         let _ = write_all(stderr, &rendered.stderr);

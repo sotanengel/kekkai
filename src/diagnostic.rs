@@ -6,11 +6,14 @@
 
 use std::fmt;
 
+use serde::{Serialize, Serializer};
+
 use crate::manifest::path::FieldPath;
 use crate::names;
 
 /// How serious a diagnostic is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Severity {
     /// The command fails.
     Error,
@@ -197,6 +200,12 @@ impl fmt::Display for RuleId {
     }
 }
 
+impl Serialize for RuleId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// One finding of a rule: ID, severity, place, reason, and fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -236,7 +245,8 @@ impl Diagnostic {
 
     /// The same diagnostic, also involving `related` fields.
     #[must_use]
-    pub fn with_related(self, _related: impl IntoIterator<Item = FieldPath>) -> Self {
+    pub fn with_related(mut self, related: impl IntoIterator<Item = FieldPath>) -> Self {
+        self.related.extend(related);
         self
     }
 }
