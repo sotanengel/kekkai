@@ -80,38 +80,120 @@ pub enum RuleId {
 
 impl RuleId {
     /// Every rule, in ID order.
-    pub const ALL: &'static [Self] = &[];
+    pub const ALL: &'static [Self] = &[
+        Self::ToolPermissionExceedsRuntime,
+        Self::IrreversibleWithoutApproval,
+        Self::CredentialScopeTooBroad,
+        Self::UndeclaredEgress,
+        Self::EgressWildcard,
+        Self::DangerousMount,
+        Self::UntrustedReaderWithExternalSender,
+        Self::MissingLimit,
+        Self::BrokenReference,
+        Self::CredentialValueInManifest,
+        Self::ShellCommand,
+        Self::NewApprovalBypass,
+        Self::BoundaryExceeded,
+        Self::ExpiredWaiver,
+        Self::CredentialInjectedAsEnv,
+        Self::LongLivedCredential,
+        Self::LatestImageTag,
+        Self::ApprovalsDisabled,
+        Self::WritableWorkspaceWithUntrustedTool,
+        Self::CostLimitTooHigh,
+        Self::UnresolvedVaultRef,
+        Self::BoundaryNotConfigured,
+    ];
 
     /// The ID without the prefix, such as `E008`.
     #[must_use]
     pub const fn code(self) -> &'static str {
-        ""
+        match self {
+            Self::ToolPermissionExceedsRuntime => "E001",
+            Self::IrreversibleWithoutApproval => "E002",
+            Self::CredentialScopeTooBroad => "E003",
+            Self::UndeclaredEgress => "E004",
+            Self::EgressWildcard => "E005",
+            Self::DangerousMount => "E006",
+            Self::UntrustedReaderWithExternalSender => "E007",
+            Self::MissingLimit => "E008",
+            Self::BrokenReference => "E009",
+            Self::CredentialValueInManifest => "E010",
+            Self::ShellCommand => "E011",
+            Self::NewApprovalBypass => "E012",
+            Self::BoundaryExceeded => "E013",
+            Self::ExpiredWaiver => "E014",
+            Self::CredentialInjectedAsEnv => "W001",
+            Self::LongLivedCredential => "W002",
+            Self::LatestImageTag => "W003",
+            Self::ApprovalsDisabled => "W004",
+            Self::WritableWorkspaceWithUntrustedTool => "W005",
+            Self::CostLimitTooHigh => "W006",
+            Self::UnresolvedVaultRef => "W007",
+            Self::BoundaryNotConfigured => "W008",
+        }
     }
 
     /// The default severity: `E` rules are errors, `W` rules warnings.
     #[must_use]
     pub const fn severity(self) -> Severity {
-        Severity::Warning
+        match self {
+            Self::CredentialInjectedAsEnv
+            | Self::LongLivedCredential
+            | Self::LatestImageTag
+            | Self::ApprovalsDisabled
+            | Self::WritableWorkspaceWithUntrustedTool
+            | Self::CostLimitTooHigh
+            | Self::UnresolvedVaultRef
+            | Self::BoundaryNotConfigured => Severity::Warning,
+            _ => Severity::Error,
+        }
     }
 
     /// A one-line Japanese headline.
     #[must_use]
     pub const fn title(self) -> &'static str {
-        ""
+        match self {
+            Self::ToolPermissionExceedsRuntime => "toolの権限がruntimeの宣言を超えています",
+            Self::IrreversibleWithoutApproval => "irreversibleなtoolに承認ゲートがありません",
+            Self::CredentialScopeTooBroad => "credentialのスコープが広すぎます",
+            Self::UndeclaredEgress => "egressに宣言されていない接続先があります",
+            Self::EgressWildcard => "egressのホストがワイルドカードです",
+            Self::DangerousMount => "危険なディレクトリをマウントしています",
+            Self::UntrustedReaderWithExternalSender => {
+                "untrusted入力の読み手と外部送信toolが同居しています"
+            }
+            Self::MissingLimit => "コストまたは時間の上限が設定されていません",
+            Self::BrokenReference => "宣言内の名前参照が解決できません",
+            Self::CredentialValueInManifest => "credentialの値が宣言に直接書かれています",
+            Self::ShellCommand => "toolがシェル経由で実行されます",
+            Self::NewApprovalBypass => "承認なしで実行できる不可逆な作用が追加されます",
+            Self::BoundaryExceeded => "宣言がboundaryを超えています",
+            Self::ExpiredWaiver => "期限切れのwaiverがあります",
+            Self::CredentialInjectedAsEnv => "credentialを環境変数で注入しています",
+            Self::LongLivedCredential => "long-livedなcredentialがあります",
+            Self::LatestImageTag => "イメージのタグがlatestです",
+            Self::ApprovalsDisabled => "承認の既定（approvals.default）がnoneです",
+            Self::WritableWorkspaceWithUntrustedTool => {
+                "workspaceが書き込み可能でuntrustedなtoolがあります"
+            }
+            Self::CostLimitTooHigh => "コスト上限が極端に大きい値です",
+            Self::UnresolvedVaultRef => "vault-refを解決できません",
+            Self::BoundaryNotConfigured => "boundaryが設定されていません",
+        }
     }
 
     /// Reads a full ID such as `HARNESS-E005`.
     #[must_use]
     pub fn parse(id: &str) -> Option<Self> {
-        let _ = id;
-        None
+        let code = id.strip_prefix(names::RULE_ID_PREFIX)?.strip_prefix('-')?;
+        Self::ALL.iter().copied().find(|rule| rule.code() == code)
     }
 }
 
 impl fmt::Display for RuleId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = (f, names::RULE_ID_PREFIX);
-        Ok(())
+        write!(f, "{}-{}", names::RULE_ID_PREFIX, self.code())
     }
 }
 

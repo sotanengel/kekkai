@@ -4,14 +4,110 @@
 //! finding. This version checks the schema-level parts of `HARNESS-E008`
 //! (a required limit is missing) and `HARNESS-E011` (a command is a string).
 
-use crate::diagnostic::Diagnostic;
-use crate::manifest::model::{Draft, Manifest};
+use crate::diagnostic::{Diagnostic, RuleId};
+use crate::manifest::interpolation::{Piece, Text};
+use crate::manifest::model::{CommandSpec, Draft, Manifest, ToolSource};
+use crate::manifest::path::FieldPath;
+
+/// Characters that make a command string depend on shell parsing, so that
+/// splitting it on whitespace would change its meaning.
+const SHELL_SYNTAX: &[char] = &[
+    '|', '&', ';', '<', '>', '(', ')', '$', '`', '\\', '"', '\'', '*', '?', '[', ']', '#', '~',
+    '=', '%', '{', '}', '!', '\n',
+];
 
 /// Runs every implemented rule and returns the findings in manifest order.
 #[must_use]
 pub fn check(manifest: &Manifest<Draft>) -> Vec<Diagnostic> {
-    let _ = manifest;
-    Vec::new()
+    let mut findings = shell_commands(manifest);
+    findings.extend(missing_limits(manifest));
+    findings
+}
+
+/// `HARNESS-E011`: a tool command written as one string.
+fn shell_commands(manifest: &Manifest<Draft>) -> Vec<Diagnostic> {
+    manifest
+        .tools
+        .iter()
+        .enumerate()
+        .filter_map(|(index, tool)| {
+            let (ToolSource::Mcp { command } | ToolSource::Local { command }) = &tool.source
+            else {
+                return None;
+            };
+            let CommandSpec::Shell(text) = command else {
+                return None;
+            };
+            let path = FieldPath::root().field("tools").index(index).field("command");
+            let message = format!(
+                "tool {} の command が文字列 \"{text}\" です。文字列のコマンドはシェル経由で解釈され、引数の注入やコマンドの連結を許します。",
+                tool.name
+            );
+            Some(Diagnostic::new(
+                RuleId::ShellCommand,
+                path,
+                message,
+                argv_fix(text),
+            ))
+        })
+        .collect()
+}
+
+fn argv_fix(text: &Text) -> String {
+    let has_shell_syntax = text.pieces().iter().any(|piece| match piece {
+        Piece::Literal(literal) => literal.contains(SHELL_SYNTAX),
+        Piece::Env(_) => false,
+    });
+    if has_shell_syntax {
+        return format!(
+            "\"{text}\" はシェルの構文を含むため自動では分割できません。シェルを使わずに済むよう、command: [\"プログラム\", \"引数1\", \"引数2\"] の形で1要素ずつ書き直してください。パイプやリダイレクトが必要なら、それを行うプログラムを用意してください。"
+        );
+    }
+    let words: Vec<String> = text
+        .as_str()
+        .split_whitespace()
+        .map(|word| format!("\"{word}\""))
+        .collect();
+    format!(
+        "command: [{}] のように、プログラムと引数を配列で書いてください。",
+        words.join(", ")
+    )
+}
+
+/// `HARNESS-E008` as far as the schema can tell: a required limit is missing.
+fn missing_limits(manifest: &Manifest<Draft>) -> Vec<Diagnostic> {
+    let timeout = manifest.runtime.resources.timeout;
+    let limits_path = FieldPath::root().field("limits");
+    let Some(limits) = &manifest.limits else {
+        return vec![Diagnostic::new(
+            RuleId::MissingLimit,
+            limits_path,
+            "limits がありません。コストと時間の上限がないと、暴走したエージェントを止められません。",
+            format!(
+                "次を追加してください:\nlimits:\n  cost:\n    per_task_usd: 2.00\n  time:\n    per_task: {timeout}"
+            ),
+        )];
+    };
+    let mut findings = Vec::new();
+    if limits.cost.per_task_usd.is_none() {
+        findings.push(Diagnostic::new(
+            RuleId::MissingLimit,
+            limits_path.field("cost").field("per_task_usd"),
+            "limits.cost.per_task_usd がありません。1タスクあたりのコスト上限は必須です。",
+            "limits.cost に per_task_usd: 2.00 のように1タスクあたりの上限（米ドル）を追加してください。",
+        ));
+    }
+    if limits.time.per_task.is_none() {
+        findings.push(Diagnostic::new(
+            RuleId::MissingLimit,
+            limits_path.field("time").field("per_task"),
+            "limits.time.per_task がありません。1タスクあたりの時間上限は必須です。",
+            format!(
+                "limits.time に per_task: {timeout} のように1タスクあたりの上限時間を追加してください。"
+            ),
+        ));
+    }
+    findings
 }
 
 #[cfg(test)]

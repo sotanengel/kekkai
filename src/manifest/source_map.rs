@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::error::Location;
 use super::path::FieldPath;
-use super::yaml::Node;
+use super::yaml::{Node, Value};
 
 /// Where each field and array element of a manifest starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,15 +21,43 @@ impl SourceMap {
     /// A mapping entry is located at its key, an array element at its start.
     #[must_use]
     pub fn build(root: &Node) -> Self {
-        let _ = root;
-        Self::default()
+        let mut map = Self::default();
+        map.record(root, &FieldPath::root());
+        map
+    }
+
+    fn record(&mut self, node: &Node, path: &FieldPath) {
+        match &node.value {
+            Value::Scalar(_) => {}
+            Value::Sequence(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    let item_path = path.index(index);
+                    self.locations.insert(item_path.clone(), item.location);
+                    self.record(item, &item_path);
+                }
+            }
+            Value::Mapping(entries) => {
+                for entry in entries {
+                    let entry_path = path.field(&entry.key);
+                    self.locations
+                        .insert(entry_path.clone(), entry.key_location);
+                    self.record(&entry.value, &entry_path);
+                }
+            }
+        }
     }
 
     /// The position of `path`, or of its nearest present ancestor when the
     /// field itself is missing. `None` when only the root would match.
     #[must_use]
     pub fn locate(&self, path: &FieldPath) -> Option<Location> {
-        let _ = path;
+        let mut current = path.clone();
+        while !current.is_root() {
+            if let Some(location) = self.locations.get(&current) {
+                return Some(*location);
+            }
+            current = current.parent()?;
+        }
         None
     }
 }

@@ -450,6 +450,30 @@ pub enum CredentialSource {
     },
 }
 
+keyword_enum! {
+    /// The `source` spelling of a [`CredentialSource`].
+    pub enum CredentialSourceKind {
+        /// `env`.
+        Env => "env",
+        /// `file`.
+        File => "file",
+        /// `vault-ref`.
+        VaultRef => "vault-ref",
+    }
+}
+
+keyword_enum! {
+    /// The `lifetime` spelling of a [`Lifetime`].
+    pub enum LifetimeKind {
+        /// `session`.
+        Session => "session",
+        /// `short-lived`.
+        ShortLived => "short-lived",
+        /// `long-lived`.
+        LongLived => "long-lived",
+    }
+}
+
 /// `credentials[].lifetime`, with the TTL a short-lived credential needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lifetime {
@@ -627,6 +651,61 @@ impl Manifest<Draft> {
     /// rules reported no errors.
     #[must_use]
     pub fn to_complete(&self) -> Option<Manifest<Complete>> {
-        None
+        let limits = self.limits.as_ref()?;
+        let limits = Limits {
+            cost: CostLimits {
+                per_task_usd: limits.cost.per_task_usd?,
+                per_day_usd: limits.cost.per_day_usd,
+            },
+            time: TimeLimits {
+                per_task: limits.time.per_task?,
+            },
+            tool_calls: limits.tool_calls.clone(),
+        };
+        let tools = self
+            .tools
+            .iter()
+            .map(Tool::to_complete)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Manifest {
+            metadata: self.metadata.clone(),
+            model: self.model.clone(),
+            runtime: self.runtime.clone(),
+            tools,
+            credentials: self.credentials.clone(),
+            approvals: self.approvals.clone(),
+            limits,
+            verification: self.verification.clone(),
+            boundary: self.boundary.clone(),
+            waivers: self.waivers.clone(),
+        })
+    }
+}
+
+impl Tool<Draft> {
+    fn to_complete(&self) -> Option<Tool<Complete>> {
+        let argv = |command: &CommandSpec| match command {
+            CommandSpec::Argv(argv) => Some(argv.clone()),
+            CommandSpec::Shell(_) => None,
+        };
+        let source = match &self.source {
+            ToolSource::Mcp { command } => ToolSource::Mcp {
+                command: argv(command)?,
+            },
+            ToolSource::Local { command } => ToolSource::Local {
+                command: argv(command)?,
+            },
+            ToolSource::Http { url } => ToolSource::Http { url: url.clone() },
+        };
+        Some(Tool {
+            name: self.name.clone(),
+            source,
+            permissions: self.permissions.clone(),
+            input_trust: self.input_trust,
+            credentials: self.credentials.clone(),
+            approval: self.approval,
+            requires_scope: self.requires_scope.clone(),
+            description: self.description.clone(),
+        })
     }
 }

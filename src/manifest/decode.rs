@@ -4,9 +4,30 @@
 //! reported as such instead of silently falling back to a default. The
 //! first structural problem stops decoding.
 
-use super::error::SchemaError;
-use super::model::{Draft, Manifest};
-use super::yaml::Node;
+use std::collections::HashMap;
+
+use super::error::{Location, SchemaError, SchemaErrorKind as Kind};
+use super::interpolation::{EnvVarName, Text, require_literal};
+use super::model::{
+    Approval, ApprovalDefault, Approvals, Argv, Backend, BoundaryRef, CommandSpec, Credential,
+    CredentialSource, CredentialSourceKind, Dns, Draft, DraftCostLimits, DraftLimits,
+    DraftTimeLimits, Egress, Eval, Filesystem, FsAccess, Inject, InputTrust, Keyword, Lifetime,
+    LifetimeKind, Manifest, Metadata, Model, Mount, MountMode, Network, NetworkAccess, Provider,
+    Purpose, Resources, Reversibility, Runtime, Scope, Tool, ToolCallLimits, ToolPermissions,
+    ToolSource, ToolSourceKind, Verification, Waiver, Workspace,
+};
+use super::path::FieldPath;
+use super::values::{ByteSize, Cpus, Date, Duration, Host, Image, Invalid, Name, Port, Url, Usd};
+use super::yaml::{Entry, Node, Resolved, Value};
+use crate::diagnostic::RuleId;
+use crate::names;
+
+const DEFAULT_CPU_MILLIS: u64 = 1000;
+const DEFAULT_MEMORY_BYTES: u64 = 2 << 30;
+const DEFAULT_TMP_SIZE_BYTES: u64 = 512 << 20;
+const DEFAULT_WORKSPACE: &str = "./workspace";
+const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_seconds(24 * 3600);
+const DEFAULT_TOOL_CALLS_PER_TASK: u32 = 200;
 
 /// Decodes and checks a manifest.
 ///
@@ -14,14 +35,1286 @@ use super::yaml::Node;
 ///
 /// Returns the first structural schema violation.
 pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
-    let _ = root;
+    let path = FieldPath::root();
+    match &root.value {
+        Value::Mapping(entries) => check_header(entries)?,
+        Value::Scalar(scalar) if scalar.resolve() == Resolved::Null => {
+            return Err(SchemaError::new(
+                Kind::Empty,
+                path,
+                None,
+                "宣言ファイルの文書が空です。",
+                "apiVersion、kind、metadata、model、runtime、limits を書いてください。",
+            ));
+        }
+        _ => {
+            return Err(type_mismatch(
+                root,
+                &path,
+                "マッピング",
+                "apiVersion: harness/v1",
+            ));
+        }
+    }
+
+    let field = Field {
+        node: root,
+        path,
+        anchor: None,
+    };
+    let mut f = Fields::of(
+        &field,
+        &[
+            "apiVersion",
+            "kind",
+            "metadata",
+            "model",
+            "runtime",
+            "tools",
+            "credentials",
+            "approvals",
+            "limits",
+            "verification",
+            "boundary",
+            "waivers",
+        ],
+    )?;
+    f.take("apiVersion");
+    f.take("kind");
+    let metadata = metadata(&f.require("metadata", "metadata:\n  name: my-agent")?)?;
+    let model = model(&f.require("model", "model:\n  provider: anthropic\n  name: ...")?)?;
+    let runtime = runtime(&f.require("runtime", "runtime:\n  backend: docker\n  ...")?)?;
+    let tools = optional_list(f.take("tools"), tool)?;
+    unique_names(&tools, |t| &t.name, "tools")?;
+    let credentials = optional_list(f.take("credentials"), credential)?;
+    unique_names(&credentials, |c| &c.name, "credentials")?;
+    let approvals = f
+        .take("approvals")
+        .map_or_else(|| Ok(default_approvals()), |a| approvals(&a))?;
+    let limits = f.take("limits").map(|l| limits(&l)).transpose()?;
+    let verification = f.take("verification").map_or_else(
+        || {
+            Ok(Verification {
+                policy_tests: None,
+                injection_tests: None,
+                eval: None,
+            })
+        },
+        |v| verification(&v),
+    )?;
+    let boundary = f.take("boundary").map(|b| boundary(&b)).transpose()?;
+    let waivers = optional_list(f.take("waivers"), waiver)?;
+    f.finish()?;
+
+    Ok(Manifest {
+        metadata,
+        model,
+        runtime,
+        tools,
+        credentials,
+        approvals,
+        limits,
+        verification,
+        boundary,
+        waivers,
+    })
+}
+
+/// Checks `apiVersion` and `kind` before anything else, so that a manifest
+/// for another version is reported as such rather than by its fields.
+fn check_header(entries: &[Entry]) -> Result<(), SchemaError> {
+    for (key, expected, kind) in [
+        ("apiVersion", names::API_VERSION, Kind::ApiVersion),
+        ("kind", names::MANIFEST_KIND, Kind::Kind),
+    ] {
+        let path = FieldPath::root().field(key);
+        let Some(entry) = entries.iter().find(|entry| entry.key == key) else {
+            return Err(SchemaError::new(
+                Kind::MissingField,
+                path,
+                None,
+                format!("必須の {key} がありません。"),
+                format!("先頭に {key}: {expected} を追加してください。"),
+            ));
+        };
+        let found = match &entry.value.value {
+            Value::Scalar(scalar) => scalar.text.clone(),
+            other => other.type_name().to_owned(),
+        };
+        let is_expected = matches!(
+            &entry.value.value,
+            Value::Scalar(scalar) if scalar.resolve() == Resolved::Str(expected)
+        );
+        if !is_expected {
+            return Err(SchemaError::new(
+                kind,
+                path,
+                Some(entry.value.location),
+                format!(
+                    "{key} が \"{found}\" です。このバージョンの {} は {key}: {expected} の宣言だけを扱います。",
+                    names::COMMAND
+                ),
+                format!("{key}: {expected} と書いてください。"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A value in the tree with its path and where its key (or element) starts.
+struct Field<'a> {
+    node: &'a Node,
+    path: FieldPath,
+    /// Where the key of this value is; `None` for the document root.
+    anchor: Option<Location>,
+}
+
+/// The keys of one mapping, checked against the schema's list.
+struct Fields<'a> {
+    path: FieldPath,
+    anchor: Option<Location>,
+    entries: &'a [Entry],
+    taken: Vec<bool>,
+}
+
+impl<'a> Fields<'a> {
+    /// Requires `field` to be a mapping whose keys are all in `allowed`.
+    fn of(field: &Field<'a>, allowed: &[&str]) -> Result<Self, SchemaError> {
+        let Value::Mapping(entries) = &field.node.value else {
+            return Err(type_mismatch(
+                field.node,
+                &field.path,
+                "マッピング",
+                &format!("{}: の下に `キー: 値` を並べる形", last_key(&field.path)),
+            ));
+        };
+        if let Some(entry) = entries
+            .iter()
+            .find(|entry| !allowed.contains(&entry.key.as_str()))
+        {
+            return Err(unknown_field(&field.path, entry, allowed));
+        }
+        Ok(Self {
+            path: field.path.clone(),
+            anchor: field.anchor,
+            entries,
+            taken: vec![false; entries.len()],
+        })
+    }
+
+    fn take(&mut self, key: &str) -> Option<Field<'a>> {
+        let index = self.entries.iter().position(|entry| entry.key == key)?;
+        self.taken[index] = true;
+        let entry = &self.entries[index];
+        Some(Field {
+            node: &entry.value,
+            path: self.path.field(key),
+            anchor: Some(entry.key_location),
+        })
+    }
+
+    fn require(&mut self, key: &str, example: &str) -> Result<Field<'a>, SchemaError> {
+        self.take(key).ok_or_else(|| {
+            self.missing(
+                key,
+                format!("必須の {key} がありません。"),
+                format!("{example} を追加してください。"),
+            )
+        })
+    }
+
+    fn missing(&self, key: &str, reason: String, fix: String) -> SchemaError {
+        SchemaError::new(
+            Kind::MissingField,
+            self.path.field(key),
+            self.anchor,
+            reason,
+            fix,
+        )
+    }
+
+    /// Fails when `key` is present, which is not allowed in this combination.
+    fn forbid(&mut self, key: &str, reason: String, fix: String) -> Result<(), SchemaError> {
+        match self.take(key) {
+            None => Ok(()),
+            Some(field) => Err(SchemaError::new(
+                Kind::ForbiddenField,
+                field.path,
+                field.anchor,
+                reason,
+                fix,
+            )),
+        }
+    }
+
+    /// Fails when a key passed the unknown-field check but was never read,
+    /// so that no accepted key is ever silently ignored.
+    fn finish(self) -> Result<(), SchemaError> {
+        match self
+            .entries
+            .iter()
+            .zip(&self.taken)
+            .find(|(_, taken)| !**taken)
+        {
+            None => Ok(()),
+            Some((entry, _)) => Err(SchemaError::new(
+                Kind::Internal,
+                self.path.field(&entry.key),
+                Some(entry.key_location),
+                format!(
+                    "内部エラー: {} が {} を読み取っていません。",
+                    names::COMMAND,
+                    entry.key
+                ),
+                format!(
+                    "{} の不具合です。この宣言を添えて報告してください。",
+                    names::COMMAND
+                ),
+            )),
+        }
+    }
+}
+
+fn last_key(path: &FieldPath) -> String {
+    match path.segments().last() {
+        Some(super::path::Segment::Field(name)) => name.clone(),
+        _ => path.to_string(),
+    }
+}
+
+fn place(path: &FieldPath) -> String {
+    if path.is_root() {
+        "最上位".to_owned()
+    } else {
+        path.to_string()
+    }
+}
+
+fn unknown_field(path: &FieldPath, entry: &Entry, allowed: &[&str]) -> SchemaError {
+    let key = &entry.key;
+    let list = allowed.join(", ");
+    let fix = match closest(key, allowed) {
+        Some(intended) => format!(
+            "{intended} の書き間違いではありませんか。{}に書けるフィールド: {list}",
+            place(path)
+        ),
+        None => format!(
+            "{key} を削除してください。{}に書けるフィールド: {list}",
+            place(path)
+        ),
+    };
+    SchemaError::new(
+        Kind::UnknownField,
+        path.field(key),
+        Some(entry.key_location),
+        format!(
+            "未知のフィールド {key} があります。書き間違いで権限が意図せず緩むのを防ぐため、未知のフィールドはエラーにしています。"
+        ),
+        fix,
+    )
+}
+
+/// The candidate closest to `word`, if it is close enough to be a typo.
+fn closest<'c>(word: &str, candidates: &[&'c str]) -> Option<&'c str> {
+    let word_lower = word.to_lowercase();
+    candidates
+        .iter()
+        .map(|candidate| {
+            (
+                edit_distance(&word_lower, &candidate.to_lowercase()),
+                *candidate,
+            )
+        })
+        .filter(|(distance, candidate)| {
+            *distance <= 2 || *distance <= candidate.chars().count() / 3
+        })
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, candidate)| candidate)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let substitution = previous[j] + usize::from(ca != *cb);
+            current.push(substitution.min(previous[j + 1] + 1).min(current[j] + 1));
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+/// How a node looks in an error message.
+fn describe(node: &Node) -> String {
+    match &node.value {
+        Value::Scalar(scalar) => match scalar.resolve() {
+            Resolved::Null => "値なし（null）".to_owned(),
+            Resolved::Str(text) => format!("文字列 \"{text}\""),
+            other => format!("{} {}", other.type_name(), scalar.text),
+        },
+        other => other.type_name().to_owned(),
+    }
+}
+
+fn type_mismatch(node: &Node, path: &FieldPath, expected: &str, example: &str) -> SchemaError {
+    let resolved = match &node.value {
+        Value::Scalar(scalar) => Some((scalar, scalar.resolve())),
+        _ => None,
+    };
+    let fix = match resolved {
+        Some((_, Resolved::Null)) => format!("値を書いてください（例: {example}）。"),
+        Some((scalar, Resolved::Bool(_) | Resolved::Int(_) | Resolved::Float(_)))
+            if expected == "文字列" =>
+        {
+            format!("\"{}\" のように引用符で囲んでください。", scalar.text)
+        }
+        Some((_, Resolved::Str(_))) if expected == "真偽値" => {
+            "true か false を書いてください（YAML 1.2 では yes/no/on/off や引用符で囲んだ値は真偽値ではありません）。"
+                .to_owned()
+        }
+        Some((scalar, Resolved::Str(text)))
+            if !scalar.plain && matches!(expected, "整数" | "数値") =>
+        {
+            format!("引用符を外して {text} と書いてください。")
+        }
+        _ => format!("{example} のように書いてください。"),
+    };
+    SchemaError::new(
+        Kind::TypeMismatch,
+        path.clone(),
+        Some(node.location),
+        format!(
+            "{expected}が必要ですが、{}が書かれています。",
+            describe(node)
+        ),
+        fix,
+    )
+}
+
+fn invalid(field: &Field<'_>, invalid: Invalid) -> SchemaError {
+    SchemaError::new(
+        Kind::InvalidValue,
+        field.path.clone(),
+        Some(field.node.location),
+        invalid.reason,
+        invalid.fix,
+    )
+}
+
+/// A string scalar.
+fn string<'a>(field: &Field<'a>, example: &str) -> Result<&'a str, SchemaError> {
+    match &field.node.value {
+        Value::Scalar(scalar) => match scalar.resolve() {
+            Resolved::Str(_) => Ok(scalar.text.as_str()),
+            _ => Err(type_mismatch(field.node, &field.path, "文字列", example)),
+        },
+        _ => Err(type_mismatch(field.node, &field.path, "文字列", example)),
+    }
+}
+
+/// A free-text string that may hold `${env:NAME}`.
+fn text(field: &Field<'_>, example: &str) -> Result<Text, SchemaError> {
+    let raw = string(field, example)?;
+    Text::parse(raw).map_err(|err| {
+        SchemaError::new(
+            Kind::Interpolation,
+            field.path.clone(),
+            Some(field.node.location),
+            err.reason,
+            "${env:NAME} の形で環境変数を参照するか、${ を含まない値にしてください。",
+        )
+    })
+}
+
+fn nonempty_text(field: &Field<'_>, example: &str) -> Result<Text, SchemaError> {
+    let value = text(field, example)?;
+    if value.as_str().is_empty() {
+        return Err(invalid(
+            field,
+            Invalid {
+                reason: format!("{} が空文字列です。", last_key(&field.path)),
+                fix: format!("{example} のように値を書いてください。"),
+            },
+        ));
+    }
+    Ok(value)
+}
+
+/// A string that is checked statically and so may not hold `${...}`.
+fn literal<'a>(field: &Field<'a>, example: &str) -> Result<&'a str, SchemaError> {
+    let raw = string(field, example)?;
+    require_literal(raw).map_err(|err| {
+        SchemaError::new(
+            Kind::Interpolation,
+            field.path.clone(),
+            Some(field.node.location),
+            err.reason,
+            format!("{example} のように値を直接書いてください。"),
+        )
+    })?;
+    Ok(raw)
+}
+
+fn nonempty_literal(field: &Field<'_>, example: &str) -> Result<String, SchemaError> {
+    let value = literal(field, example)?;
+    if value.is_empty() {
+        return Err(invalid(
+            field,
+            Invalid {
+                reason: format!("{} が空文字列です。", last_key(&field.path)),
+                fix: format!("{example} のように値を書いてください。"),
+            },
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+fn keyword<K: Keyword>(field: &Field<'_>) -> Result<K, SchemaError> {
+    let spellings: Vec<&str> = K::ALL.iter().map(|(_, text)| *text).collect();
+    let example = spellings.first().copied().unwrap_or_default();
+    let value = literal(field, example)?;
+    if let Some((found, _)) = K::ALL.iter().find(|(_, text)| *text == value) {
+        return Ok(*found);
+    }
+    let key = last_key(&field.path);
+    let list = spellings.join("、");
+    let fix = match closest(value, &spellings) {
+        Some(intended) => format!("{key}: {intended} のように書いてください（使える値: {list}）。"),
+        None => format!("{list} のいずれかを書いてください。"),
+    };
     Err(SchemaError::new(
-        super::error::SchemaErrorKind::Internal,
-        super::path::FieldPath::root(),
-        None,
-        "",
-        "",
+        Kind::InvalidEnum,
+        field.path.clone(),
+        Some(field.node.location),
+        format!("{key} に \"{value}\" は使えません。使える値は {list} です。"),
+        fix,
     ))
+}
+
+fn boolean(field: &Field<'_>, example: &str) -> Result<bool, SchemaError> {
+    match &field.node.value {
+        Value::Scalar(scalar) => match scalar.resolve() {
+            Resolved::Bool(value) => Ok(value),
+            _ => Err(type_mismatch(field.node, &field.path, "真偽値", example)),
+        },
+        _ => Err(type_mismatch(field.node, &field.path, "真偽値", example)),
+    }
+}
+
+fn integer(field: &Field<'_>, example: &str) -> Result<i64, SchemaError> {
+    match &field.node.value {
+        Value::Scalar(scalar) => match scalar.resolve() {
+            Resolved::Int(Some(value)) => Ok(value),
+            Resolved::Int(None) => Err(invalid(
+                field,
+                Invalid {
+                    reason: format!("整数 {} が大きすぎます。", scalar.text),
+                    fix: format!("{example} のように書いてください。"),
+                },
+            )),
+            _ => Err(type_mismatch(field.node, &field.path, "整数", example)),
+        },
+        _ => Err(type_mismatch(field.node, &field.path, "整数", example)),
+    }
+}
+
+fn number(field: &Field<'_>, example: &str) -> Result<f64, SchemaError> {
+    let too_large = |text: &str| {
+        invalid(
+            field,
+            Invalid {
+                reason: format!("数値 {text} が大きすぎます。"),
+                fix: format!("{example} のように書いてください。"),
+            },
+        )
+    };
+    match &field.node.value {
+        Value::Scalar(scalar) => match scalar.resolve() {
+            Resolved::Int(Some(value)) => i32::try_from(value)
+                .map(f64::from)
+                .map_err(|_| too_large(&scalar.text)),
+            Resolved::Int(None) => Err(too_large(&scalar.text)),
+            Resolved::Float(value) => Ok(value),
+            _ => Err(type_mismatch(field.node, &field.path, "数値", example)),
+        },
+        _ => Err(type_mismatch(field.node, &field.path, "数値", example)),
+    }
+}
+
+fn name(field: &Field<'_>, example: &str) -> Result<Name, SchemaError> {
+    let raw = literal(field, example)?;
+    Name::parse(raw).map_err(|err| invalid(field, err))
+}
+
+fn parsed<T>(
+    field: &Field<'_>,
+    example: &str,
+    parse: impl FnOnce(&str) -> Result<T, Invalid>,
+) -> Result<T, SchemaError> {
+    let raw = literal(field, example)?;
+    parse(raw).map_err(|err| invalid(field, err))
+}
+
+fn list<'a>(field: &Field<'a>, example: &str) -> Result<Vec<Field<'a>>, SchemaError> {
+    let Value::Sequence(items) = &field.node.value else {
+        return Err(type_mismatch(field.node, &field.path, "配列", example));
+    };
+    Ok(items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| Field {
+            node: item,
+            path: field.path.index(index),
+            anchor: Some(item.location),
+        })
+        .collect())
+}
+
+fn optional_list<T>(
+    field: Option<Field<'_>>,
+    element: impl Fn(&Field<'_>) -> Result<T, SchemaError>,
+) -> Result<Vec<T>, SchemaError> {
+    let Some(field) = field else {
+        return Ok(Vec::new());
+    };
+    list(&field, "[]")?.iter().map(element).collect()
+}
+
+fn unique_names<T>(
+    items: &[T],
+    name_of: impl Fn(&T) -> &Name,
+    section: &str,
+) -> Result<(), SchemaError> {
+    let mut seen: HashMap<&Name, usize> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        let name = name_of(item);
+        if let Some(first) = seen.insert(name, index) {
+            return Err(SchemaError::new(
+                Kind::DuplicateName,
+                FieldPath::root().field(section).index(index).field("name"),
+                None,
+                format!(
+                    "{section}[{first}] と {section}[{index}] の名前がどちらも {name} です。名前は参照に使うため一意である必要があります。"
+                ),
+                format!(
+                    "{section}[{index}] の name を別の名前にするか、重複した宣言を1つにまとめてください。"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn default_text(raw: &str, path: &FieldPath) -> Result<Text, SchemaError> {
+    Text::parse(raw).map_err(|err| {
+        SchemaError::new(
+            Kind::Internal,
+            path.clone(),
+            None,
+            format!("内部エラー: 既定値 {raw} が不正です（{}）。", err.reason),
+            format!("{} の不具合です。報告してください。", names::COMMAND),
+        )
+    })
+}
+
+fn metadata(field: &Field<'_>) -> Result<Metadata, SchemaError> {
+    let mut f = Fields::of(field, &["name", "description"])?;
+    let name = name(
+        &f.require("name", "name: doc-summarizer")?,
+        "doc-summarizer",
+    )?;
+    let description = match f.take("description") {
+        Some(d) => text(&d, "社内文書の要約")?,
+        None => default_text("", &field.path)?,
+    };
+    f.finish()?;
+    Ok(Metadata { name, description })
+}
+
+fn model(field: &Field<'_>) -> Result<Model, SchemaError> {
+    let mut f = Fields::of(field, &["provider", "name", "credential", "endpoint"])?;
+    let provider: Provider = keyword(&f.require("provider", "provider: anthropic")?)?;
+    let name = nonempty_text(
+        &f.require("name", "name: claude-sonnet-4-5")?,
+        "claude-sonnet-4-5",
+    )?;
+    let credential = f
+        .take("credential")
+        .map(|c| self::name(&c, "anthropic-api-key"))
+        .transpose()?;
+    if credential.is_none() && provider != Provider::Local {
+        return Err(f.missing(
+            "credential",
+            format!(
+                "provider が {provider} のとき credential は必須です（モデルAPIの鍵は credentials に宣言して名前で参照します）。"
+            ),
+            format!("credential: {provider}-api-key のように、credentials に宣言した名前を追加してください。"),
+        ));
+    }
+    let endpoint = if provider == Provider::Custom {
+        f.take("endpoint")
+            .map(|e| {
+                let value = nonempty_text(&e, "https://llm.example.com/v1")?;
+                Url::parse(value).map_err(|err| invalid(&e, err))
+            })
+            .transpose()?
+    } else {
+        f.forbid(
+            "endpoint",
+            format!(
+                "endpoint は provider: custom のときだけ書けます（provider は {provider} です）。"
+            ),
+            "endpoint を削除するか、provider: custom にしてください。".to_owned(),
+        )?;
+        None
+    };
+    f.finish()?;
+    Ok(Model {
+        provider,
+        name,
+        credential,
+        endpoint,
+    })
+}
+
+fn runtime(field: &Field<'_>) -> Result<Runtime, SchemaError> {
+    let mut f = Fields::of(
+        field,
+        &["backend", "image", "resources", "filesystem", "network"],
+    )?;
+    let backend: Backend = keyword(&f.require("backend", "backend: docker")?)?;
+    let image_field = f.require("image", "image: ghcr.io/example/agent-runtime:1.4.0")?;
+    let image = Image::parse(text(&image_field, "ghcr.io/example/agent-runtime:1.4.0")?)
+        .map_err(|err| invalid(&image_field, err))?;
+    let resources = resources(&f.require("resources", "resources:\n    timeout: 30m")?)?;
+    let filesystem = match f.take("filesystem") {
+        Some(fs) => filesystem(&fs)?,
+        None => default_filesystem(&field.path)?,
+    };
+    let network = match f.take("network") {
+        Some(n) => network(&n)?,
+        None => Network {
+            egress: Vec::new(),
+            dns: Dns::Restricted,
+        },
+    };
+    f.finish()?;
+    Ok(Runtime {
+        backend,
+        image,
+        resources,
+        filesystem,
+        network,
+    })
+}
+
+fn resources(field: &Field<'_>) -> Result<Resources, SchemaError> {
+    let mut f = Fields::of(field, &["cpu", "memory", "timeout"])?;
+    let cpu = f
+        .take("cpu")
+        .map(|c| parsed(&c, "\"1\"", Cpus::parse))
+        .transpose()?
+        .unwrap_or(Cpus::from_millis(DEFAULT_CPU_MILLIS));
+    let memory = f
+        .take("memory")
+        .map(|m| parsed(&m, "2Gi", ByteSize::parse))
+        .transpose()?
+        .unwrap_or(ByteSize::from_bytes(DEFAULT_MEMORY_BYTES));
+    let timeout = parsed(
+        &f.require("timeout", "timeout: 30m")?,
+        "30m",
+        Duration::parse,
+    )?;
+    f.finish()?;
+    Ok(Resources {
+        cpu,
+        memory,
+        timeout,
+    })
+}
+
+fn default_filesystem(runtime: &FieldPath) -> Result<Filesystem, SchemaError> {
+    Ok(Filesystem {
+        workspace: Workspace {
+            path: default_text(DEFAULT_WORKSPACE, runtime)?,
+            mode: FsAccess::ReadWrite,
+        },
+        mounts: Vec::new(),
+        tmp_size: ByteSize::from_bytes(DEFAULT_TMP_SIZE_BYTES),
+    })
+}
+
+fn filesystem(field: &Field<'_>) -> Result<Filesystem, SchemaError> {
+    let mut f = Fields::of(field, &["workspace", "mounts", "tmp_size"])?;
+    let defaults = default_filesystem(&field.path)?;
+    let workspace = match f.take("workspace") {
+        Some(w) => workspace(&w)?,
+        None => defaults.workspace,
+    };
+    let mounts = optional_list(f.take("mounts"), mount)?;
+    let tmp_size = f
+        .take("tmp_size")
+        .map(|t| parsed(&t, "512Mi", ByteSize::parse))
+        .transpose()?
+        .unwrap_or(defaults.tmp_size);
+    f.finish()?;
+    Ok(Filesystem {
+        workspace,
+        mounts,
+        tmp_size,
+    })
+}
+
+fn workspace(field: &Field<'_>) -> Result<Workspace, SchemaError> {
+    let mut f = Fields::of(field, &["path", "mode"])?;
+    let path = match f.take("path") {
+        Some(p) => nonempty_text(&p, "./workspace")?,
+        None => default_text(DEFAULT_WORKSPACE, &field.path)?,
+    };
+    let mode = f
+        .take("mode")
+        .map(|m| keyword(&m))
+        .transpose()?
+        .unwrap_or(FsAccess::ReadWrite);
+    f.finish()?;
+    Ok(Workspace { path, mode })
+}
+
+fn mount(field: &Field<'_>) -> Result<Mount, SchemaError> {
+    let mut f = Fields::of(field, &["path", "mode"])?;
+    let path = nonempty_text(&f.require("path", "path: ./docs")?, "./docs")?;
+    let mode = f
+        .take("mode")
+        .map(|m| keyword(&m))
+        .transpose()?
+        .unwrap_or(MountMode::ReadOnly);
+    f.finish()?;
+    Ok(Mount { path, mode })
+}
+
+fn network(field: &Field<'_>) -> Result<Network, SchemaError> {
+    let mut f = Fields::of(field, &["egress", "dns"])?;
+    let egress = optional_list(f.take("egress"), egress)?;
+    let dns = f
+        .take("dns")
+        .map(|d| keyword(&d))
+        .transpose()?
+        .unwrap_or(Dns::Restricted);
+    f.finish()?;
+    Ok(Network { egress, dns })
+}
+
+fn egress(field: &Field<'_>) -> Result<Egress, SchemaError> {
+    let mut f = Fields::of(field, &["host", "port", "purpose"])?;
+    let host_field = f.require("host", "host: api.anthropic.com")?;
+    let host = Host::parse(text(&host_field, "api.anthropic.com")?)
+        .map_err(|err| invalid(&host_field, err))?;
+    let port = match f.take("port") {
+        Some(p) => Port::from_number(integer(&p, "443")?).map_err(|err| invalid(&p, err))?,
+        None => Port::HTTPS,
+    };
+    let purpose = purpose(&f.require("purpose", "purpose: model-api")?)?;
+    f.finish()?;
+    Ok(Egress {
+        host,
+        port,
+        purpose,
+    })
+}
+
+fn purpose(field: &Field<'_>) -> Result<Purpose, SchemaError> {
+    let raw = literal(field, "model-api")?;
+    if raw == "model-api" {
+        return Ok(Purpose::ModelApi);
+    }
+    if let Some(tool) = raw.strip_prefix("tool:") {
+        return Name::parse(tool).map(Purpose::Tool).map_err(|err| {
+            invalid(
+                field,
+                Invalid {
+                    reason: format!("purpose \"{raw}\" の tool 名が不正です。{}", err.reason),
+                    fix: format!("purpose: tool:<tool名> の形で、{}", err.fix),
+                },
+            )
+        });
+    }
+    Err(invalid(
+        field,
+        Invalid {
+            reason: format!(
+                "purpose \"{raw}\" は使えません。purpose は model-api か tool:<tool名> です。"
+            ),
+            fix: "purpose: model-api（モデルAPI用）か purpose: tool:slack-draft（tool用）のように書いてください。"
+                .to_owned(),
+        },
+    ))
+}
+
+fn tool(field: &Field<'_>) -> Result<Tool<Draft>, SchemaError> {
+    let mut f = Fields::of(
+        field,
+        &[
+            "name",
+            "source",
+            "command",
+            "url",
+            "permissions",
+            "input_trust",
+            "credentials",
+            "approval",
+            "requires_scope",
+            "description",
+        ],
+    )?;
+    let name = name(&f.require("name", "name: doc-search")?, "doc-search")?;
+    let kind: ToolSourceKind = keyword(&f.require("source", "source: mcp")?)?;
+    let source = match kind {
+        ToolSourceKind::Mcp | ToolSourceKind::Local => {
+            f.forbid(
+                "url",
+                format!("url は source: http のときだけ書けます（source は {kind} です）。"),
+                "url を削除するか、source: http にしてください。".to_owned(),
+            )?;
+            let command = command_spec(
+                &f.require("command", "command: [\"doc-search-mcp\", \"--readonly\"]")?,
+            )?;
+            if kind == ToolSourceKind::Mcp {
+                ToolSource::Mcp { command }
+            } else {
+                ToolSource::Local { command }
+            }
+        }
+        ToolSourceKind::Http => {
+            f.forbid(
+                "command",
+                "command は source: mcp か local のときだけ書けます（source は http です）。"
+                    .to_owned(),
+                "command を削除するか、source を mcp か local にしてください。".to_owned(),
+            )?;
+            let url_field = f.require("url", "url: https://api.example.com/v1")?;
+            let url = Url::parse(text(&url_field, "https://api.example.com/v1")?)
+                .map_err(|err| invalid(&url_field, err))?;
+            ToolSource::Http { url }
+        }
+    };
+    let permissions = match f.take("permissions") {
+        Some(p) => permissions(&p)?,
+        None => ToolPermissions {
+            filesystem: FsAccess::NoAccess,
+            network: NetworkAccess::NoNetwork,
+            irreversible: Reversibility::Reversible,
+        },
+    };
+    let input_trust = f
+        .take("input_trust")
+        .map(|i| keyword(&i))
+        .transpose()?
+        .unwrap_or(InputTrust::Untrusted);
+    let credentials = optional_list(f.take("credentials"), |c| self::name(c, "slack-bot-token"))?;
+    let approval = f
+        .take("approval")
+        .map(|a| keyword(&a))
+        .transpose()?
+        .unwrap_or(Approval::NotRequired);
+    let requires_scope = optional_list(f.take("requires_scope"), scope)?;
+    let description = match f.take("description") {
+        Some(d) => text(&d, "社内文書を検索する")?,
+        None => default_text("", &field.path)?,
+    };
+    f.finish()?;
+    Ok(Tool {
+        name,
+        source,
+        permissions,
+        input_trust,
+        credentials,
+        approval,
+        requires_scope,
+        description,
+    })
+}
+
+fn command_spec(field: &Field<'_>) -> Result<CommandSpec, SchemaError> {
+    match &field.node.value {
+        Value::Sequence(_) => argv(field).map(CommandSpec::Argv),
+        Value::Scalar(scalar) if matches!(scalar.resolve(), Resolved::Str(_)) => {
+            text(field, "mail-mcp --all").map(CommandSpec::Shell)
+        }
+        _ => Err(type_mismatch(
+            field.node,
+            &field.path,
+            "文字列の配列（argv）",
+            "[\"doc-search-mcp\", \"--readonly\"]",
+        )),
+    }
+}
+
+fn argv(field: &Field<'_>) -> Result<Argv, SchemaError> {
+    let example = "[\"doc-search-mcp\", \"--readonly\"]";
+    let items = list(field, example)?;
+    let mut words = items
+        .iter()
+        .map(|item| text(item, "--readonly"))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter();
+    let Some(program) = words.next() else {
+        return Err(invalid(
+            field,
+            Invalid {
+                reason: format!(
+                    "{} が空の配列です。実行するプログラムがありません。",
+                    last_key(&field.path)
+                ),
+                fix: format!(
+                    "{}: {example} のように、プログラムと引数を書いてください。",
+                    last_key(&field.path)
+                ),
+            },
+        ));
+    };
+    if program.as_str().is_empty() {
+        return Err(invalid(
+            &items[0],
+            Invalid {
+                reason: "プログラム名（配列の最初の要素）が空文字列です。".to_owned(),
+                fix: format!(
+                    "{example} のように、最初の要素に実行するプログラムを書いてください。"
+                ),
+            },
+        ));
+    }
+    Ok(Argv {
+        program,
+        args: words.collect(),
+    })
+}
+
+fn permissions(field: &Field<'_>) -> Result<ToolPermissions, SchemaError> {
+    let mut f = Fields::of(field, &["filesystem", "network", "irreversible"])?;
+    let filesystem = f
+        .take("filesystem")
+        .map(|v| keyword(&v))
+        .transpose()?
+        .unwrap_or(FsAccess::NoAccess);
+    let network = f
+        .take("network")
+        .map(|v| keyword(&v))
+        .transpose()?
+        .unwrap_or(NetworkAccess::NoNetwork);
+    let irreversible = match f.take("irreversible") {
+        Some(v) if boolean(&v, "false")? => Reversibility::Irreversible,
+        _ => Reversibility::Reversible,
+    };
+    f.finish()?;
+    Ok(ToolPermissions {
+        filesystem,
+        network,
+        irreversible,
+    })
+}
+
+fn scope(field: &Field<'_>) -> Result<Scope, SchemaError> {
+    nonempty_literal(field, "slack:chat:write").map(Scope)
+}
+
+fn credential(field: &Field<'_>) -> Result<Credential, SchemaError> {
+    let mut f = Fields::of(
+        field,
+        &[
+            "name", "source", "env", "path", "ref", "scope", "lifetime", "max_ttl", "inject",
+        ],
+    )?;
+    let name = name(
+        &f.require("name", "name: anthropic-api-key")?,
+        "anthropic-api-key",
+    )?;
+    let kind: CredentialSourceKind = keyword(&f.require("source", "source: env")?)?;
+    for (key, owner) in [
+        ("env", CredentialSourceKind::Env),
+        ("path", CredentialSourceKind::File),
+        ("ref", CredentialSourceKind::VaultRef),
+    ] {
+        if owner != kind {
+            f.forbid(
+                key,
+                format!("{key} は source: {owner} のときだけ書けます（source は {kind} です）。"),
+                format!("{key} を削除するか、source: {owner} にしてください。"),
+            )?;
+        }
+    }
+    let source = match kind {
+        CredentialSourceKind::Env => {
+            let env = f.require("env", "env: ANTHROPIC_API_KEY")?;
+            let raw = literal(&env, "ANTHROPIC_API_KEY")?;
+            let var = EnvVarName::parse(raw).map_err(|reason| {
+                invalid(
+                    &env,
+                    Invalid {
+                        reason,
+                        fix: "env: ANTHROPIC_API_KEY のように環境変数名を書いてください。"
+                            .to_owned(),
+                    },
+                )
+            })?;
+            CredentialSource::Env { var }
+        }
+        CredentialSourceKind::File => CredentialSource::File {
+            path: nonempty_text(
+                &f.require("path", "path: ~/.config/agent/token")?,
+                "~/.config/agent/token",
+            )?,
+        },
+        CredentialSourceKind::VaultRef => CredentialSource::VaultRef {
+            reference: nonempty_text(
+                &f.require("ref", "ref: vault://secret/agent/token")?,
+                "vault://secret/agent/token",
+            )?,
+        },
+    };
+    let scope = scope(&f.require("scope", "scope: model-api")?)?;
+    let lifetime_kind = f
+        .take("lifetime")
+        .map(|l| keyword(&l))
+        .transpose()?
+        .unwrap_or(LifetimeKind::Session);
+    let lifetime = match lifetime_kind {
+        LifetimeKind::ShortLived => {
+            let Some(ttl) = f.take("max_ttl") else {
+                return Err(f.missing(
+                    "max_ttl",
+                    "lifetime が short-lived のとき max_ttl は必須です。".to_owned(),
+                    "max_ttl: 1h のように、トークンの最大有効期間を追加してください。".to_owned(),
+                ));
+            };
+            Lifetime::ShortLived {
+                max_ttl: parsed(&ttl, "1h", Duration::parse)?,
+            }
+        }
+        other => {
+            f.forbid(
+                "max_ttl",
+                format!("max_ttl は lifetime: short-lived のときだけ書けます（lifetime は {other} です）。"),
+                "max_ttl を削除するか、lifetime: short-lived にしてください。".to_owned(),
+            )?;
+            if other == LifetimeKind::LongLived {
+                Lifetime::LongLived
+            } else {
+                Lifetime::Session
+            }
+        }
+    };
+    let inject = f
+        .take("inject")
+        .map(|i| keyword(&i))
+        .transpose()?
+        .unwrap_or(Inject::EgressProxy);
+    f.finish()?;
+    Ok(Credential {
+        name,
+        source,
+        scope,
+        lifetime,
+        inject,
+    })
+}
+
+fn default_approvals() -> Approvals {
+    Approvals {
+        default: ApprovalDefault::RequiredForIrreversible,
+        approvers: Vec::new(),
+        timeout: DEFAULT_APPROVAL_TIMEOUT,
+    }
+}
+
+fn approvals(field: &Field<'_>) -> Result<Approvals, SchemaError> {
+    let mut f = Fields::of(field, &["default", "approvers", "timeout"])?;
+    let defaults = default_approvals();
+    let default = f
+        .take("default")
+        .map(|d| keyword(&d))
+        .transpose()?
+        .unwrap_or(defaults.default);
+    let approvers = optional_list(f.take("approvers"), |a| nonempty_text(a, "team:platform"))?;
+    let timeout = f
+        .take("timeout")
+        .map(|t| parsed(&t, "24h", Duration::parse))
+        .transpose()?
+        .unwrap_or(defaults.timeout);
+    f.finish()?;
+    Ok(Approvals {
+        default,
+        approvers,
+        timeout,
+    })
+}
+
+fn limits(field: &Field<'_>) -> Result<DraftLimits, SchemaError> {
+    let mut f = Fields::of(field, &["cost", "time", "tool_calls"])?;
+    let cost = match f.take("cost") {
+        Some(c) => {
+            let mut cf = Fields::of(&c, &["per_task_usd", "per_day_usd"])?;
+            let usd = |field: Field<'_>| -> Result<Usd, SchemaError> {
+                Usd::new(number(&field, "2.00")?).map_err(|err| invalid(&field, err))
+            };
+            let per_task_usd = cf.take("per_task_usd").map(usd).transpose()?;
+            let per_day_usd = cf.take("per_day_usd").map(usd).transpose()?;
+            cf.finish()?;
+            DraftCostLimits {
+                per_task_usd,
+                per_day_usd,
+            }
+        }
+        None => DraftCostLimits {
+            per_task_usd: None,
+            per_day_usd: None,
+        },
+    };
+    let time = match f.take("time") {
+        Some(t) => {
+            let mut tf = Fields::of(&t, &["per_task"])?;
+            let per_task = tf
+                .take("per_task")
+                .map(|p| parsed(&p, "30m", Duration::parse))
+                .transpose()?;
+            tf.finish()?;
+            DraftTimeLimits { per_task }
+        }
+        None => DraftTimeLimits { per_task: None },
+    };
+    let tool_calls = match f.take("tool_calls") {
+        Some(t) => {
+            let mut tf = Fields::of(&t, &["per_task"])?;
+            let per_task = match tf.take("per_task") {
+                Some(p) => {
+                    let value = integer(&p, "200")?;
+                    u32::try_from(value).map_err(|_| {
+                        invalid(
+                            &p,
+                            Invalid {
+                                reason: format!(
+                                    "tool呼び出し回数の上限 {value} は範囲外です。0以上の整数を書きます。"
+                                ),
+                                fix: "per_task: 200 のように書いてください。".to_owned(),
+                            },
+                        )
+                    })?
+                }
+                None => DEFAULT_TOOL_CALLS_PER_TASK,
+            };
+            tf.finish()?;
+            ToolCallLimits { per_task }
+        }
+        None => ToolCallLimits {
+            per_task: DEFAULT_TOOL_CALLS_PER_TASK,
+        },
+    };
+    f.finish()?;
+    Ok(DraftLimits {
+        cost,
+        time,
+        tool_calls,
+    })
+}
+
+fn verification(field: &Field<'_>) -> Result<Verification, SchemaError> {
+    let mut f = Fields::of(field, &["policy_tests", "injection_tests", "eval"])?;
+    let policy_tests = f
+        .take("policy_tests")
+        .map(|p| nonempty_text(&p, "./tests/policy/"))
+        .transpose()?;
+    let injection_tests = f
+        .take("injection_tests")
+        .map(|p| nonempty_text(&p, "./tests/injection/"))
+        .transpose()?;
+    let eval = f.take("eval").map(|e| eval(&e)).transpose()?;
+    f.finish()?;
+    Ok(Verification {
+        policy_tests,
+        injection_tests,
+        eval,
+    })
+}
+
+fn eval(field: &Field<'_>) -> Result<Eval, SchemaError> {
+    let mut f = Fields::of(field, &["command", "required_on_permission_increase"])?;
+    let command = argv(&f.require("command", "command: [\"promptfoo\", \"eval\"]")?)?;
+    let required_on_permission_increase = f
+        .take("required_on_permission_increase")
+        .map(|r| boolean(&r, "true"))
+        .transpose()?
+        .unwrap_or(true);
+    f.finish()?;
+    Ok(Eval {
+        command,
+        required_on_permission_increase,
+    })
+}
+
+fn boundary(field: &Field<'_>) -> Result<BoundaryRef, SchemaError> {
+    let mut f = Fields::of(field, &["ref"])?;
+    let reference = nonempty_text(
+        &f.require("ref", "ref: ./boundary.yaml")?,
+        "./boundary.yaml",
+    )?;
+    f.finish()?;
+    Ok(BoundaryRef { reference })
+}
+
+fn waiver(field: &Field<'_>) -> Result<Waiver, SchemaError> {
+    let mut f = Fields::of(field, &["rule", "path", "reason", "expires", "approved_by"])?;
+    let rule_field = f.require("rule", "rule: HARNESS-E005")?;
+    let rule_raw = literal(&rule_field, "HARNESS-E005")?;
+    let rule = RuleId::parse(rule_raw).ok_or_else(|| {
+        invalid(
+            &rule_field,
+            Invalid {
+                reason: format!("\"{rule_raw}\" は既知のルールIDではありません。"),
+                fix: format!(
+                    "rule: {} のように、{}- で始まるルールIDを書いてください。",
+                    RuleId::EgressWildcard,
+                    names::RULE_ID_PREFIX
+                ),
+            },
+        )
+    })?;
+    let path_field = f.require("path", "path: runtime.network.egress[2]")?;
+    let path_raw = literal(&path_field, "runtime.network.egress[2]")?;
+    let path = FieldPath::parse(path_raw).map_err(|err| {
+        invalid(
+            &path_field,
+            Invalid {
+                reason: format!(
+                    "\"{path_raw}\" はフィールドパスの形式ではありません（{}文字目）。",
+                    path_raw[..err.offset].chars().count() + 1
+                ),
+                fix: "path: runtime.network.egress[2] のように、フィールド名と添字（[0] など）で書いてください。"
+                    .to_owned(),
+            },
+        )
+    })?;
+    let reason = nonempty_literal(
+        &f.require("reason", "reason: ...")?,
+        "社内プロキシ配下のため",
+    )?;
+    let expires = parsed(
+        &f.require("expires", "expires: 2027-03-31")?,
+        "2027-03-31",
+        Date::parse,
+    )?;
+    let approved_by = nonempty_literal(
+        &f.require("approved_by", "approved_by: platform-team")?,
+        "platform-team",
+    )?;
+    f.finish()?;
+    Ok(Waiver {
+        rule,
+        path,
+        reason,
+        expires,
+        approved_by,
+    })
 }
 
 #[cfg(test)]
@@ -1044,6 +2337,10 @@ mod tests {
                     ),
                 "  - rule: HARNESS-E005" => replace_line(&full, line, "  - expires: 2027-03-31")
                     .replace("    expires: 2027-03-31\n", ""),
+                // `ref` is the only key, and a bare `boundary:` is null, not an empty mapping.
+                l if l.starts_with("  ref: ") => {
+                    replace_line(&full, line, "").replace("\nboundary:\n", "\nboundary: {}\n")
+                }
                 _ => replace_line(&full, line, ""),
             };
             assert_error(&text, Kind::MissingField, path);
