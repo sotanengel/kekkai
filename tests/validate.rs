@@ -166,6 +166,80 @@ fn structural_violations_exit_2_with_their_location() {
 }
 
 #[test]
+fn duplicate_tool_and_credential_names_exit_2() {
+    for (from, to, place) in [
+        (
+            "  - name: slack-draft",
+            "  - name: doc-search",
+            "tools[1].name (harness.yaml:48:5)",
+        ),
+        (
+            "  - name: slack-bot-token",
+            "  - name: anthropic-api-key",
+            "credentials[1].name (harness.yaml:66:5)",
+        ),
+    ] {
+        let text = SAFE.replacen(from, to, 1);
+        let stderr = stderr_of(&validate_text(&text, &[]).code(EXIT_USAGE).stdout(""));
+        assert!(stderr.contains(&format!("場所: {place}")), "{stderr}");
+        assert!(stderr.contains("一意"), "{stderr}");
+
+        let doc = json_of(
+            &validate_text(&text, &["--format", "json"])
+                .code(EXIT_USAGE)
+                .stderr(""),
+        );
+        assert_eq!(doc["status"], "invalid");
+        assert_eq!(doc["error"]["kind"], "duplicate_name");
+        assert_eq!(doc["checks"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn a_broken_reference_exits_1_with_e009() {
+    let text = SAFE.replacen(
+        "  credential: anthropic-api-key",
+        "  credential: anthropic-key",
+        1,
+    );
+    let stderr = stderr_of(&validate_text(&text, &[]).code(EXIT_FAILURE).stdout(""));
+    for expected in [
+        "[HARNESS-E009]",
+        "model.credential (harness.yaml:11:3)",
+        "anthropic-key",
+        "credential: anthropic-api-key",
+    ] {
+        assert!(stderr.contains(expected), "missing {expected:?}:\n{stderr}");
+    }
+}
+
+#[test]
+fn m1_acceptance_safe_passes_and_broken_reports_schema_level_errors_only() {
+    let doc = json_of(&validate_text(SAFE, &["--format", "json"]).success());
+    assert_eq!(doc["checks"], serde_json::json!([]));
+    assert_eq!(doc["summary"]["errors"], 0);
+    assert_eq!(doc["summary"]["warnings"], 0);
+
+    let doc = json_of(&validate_text(BROKEN, &["--format", "json"]).code(EXIT_FAILURE));
+    let rules: Vec<&str> = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| check["rule"].as_str().unwrap())
+        .collect();
+    assert!(rules.contains(&"HARNESS-E008"), "{rules:?}");
+    assert!(rules.contains(&"HARNESS-E011"), "{rules:?}");
+    assert!(!rules.contains(&"HARNESS-E009"), "{rules:?}");
+    assert!(
+        doc["rules"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("HARNESS-E009")),
+        "E009 must have run: {doc}"
+    );
+}
+
+#[test]
 fn yaml_1_1_words_stay_strings() {
     let text = MINIMAL.replace("  name: minimal-agent", "  name: \"no\"\n  description: on");
     validate_text(&text, &[]).success();

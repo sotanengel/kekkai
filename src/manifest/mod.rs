@@ -110,6 +110,23 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_name_is_located_at_the_second_declaration() {
+        const SAFE: &str = include_str!("../../tests/fixtures/safe.yaml");
+        for (from, to, line) in [
+            ("  - name: slack-draft", "  - name: doc-search", 48),
+            (
+                "  - name: slack-bot-token",
+                "  - name: anthropic-api-key",
+                66,
+            ),
+        ] {
+            let err = parse_manifest_bytes(SAFE.replacen(from, to, 1).as_bytes()).unwrap_err();
+            assert_eq!(err.kind, SchemaErrorKind::DuplicateName);
+            assert_eq!(err.location, Some(Location { line, column: 5 }), "{to}");
+        }
+    }
+
+    #[test]
     fn invalid_utf8_is_located() {
         let bytes = b"apiVersion: harness/v1\nkind: Agent\xffEnvironment\n";
         let err = parse_manifest_bytes(bytes).unwrap_err();

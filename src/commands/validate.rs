@@ -187,6 +187,41 @@ mod tests {
     }
 
     #[test]
+    fn findings_follow_manifest_order_across_stages() {
+        let text = SAFE
+            .replacen("  credential: anthropic-api-key", "  credential: ghost", 1)
+            .replacen(
+                r#"    command: ["doc-search-mcp", "--readonly"]"#,
+                r#"    command: "doc-search-mcp --readonly""#,
+                1,
+            )
+            .replacen(
+                "    credentials: [slack-bot-token]",
+                "    credentials: [ghost]",
+                1,
+            );
+        let report = validate_bytes(file(), text.as_bytes());
+        let Outcome::Checked { findings, .. } = &report.outcome else {
+            panic!("{:?}", report.outcome);
+        };
+        let found: Vec<(RuleId, String)> = findings
+            .iter()
+            .map(|f| (f.diagnostic.rule, f.diagnostic.path.to_string()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (RuleId::BrokenReference, "model.credential".to_owned()),
+                (RuleId::ShellCommand, "tools[0].command".to_owned()),
+                (
+                    RuleId::BrokenReference,
+                    "tools[1].credentials[0]".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn a_structural_violation_is_a_usage_level_failure() {
         let text = SAFE.replace("    input_trust: trusted", "    input_trsut: trusted");
         let report = validate_bytes(file(), text.as_bytes());
