@@ -1,29 +1,35 @@
 //! `docker-compose.yaml` generation.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::path::{Component, Path, PathBuf};
 
 use crate::manifest::model::{CredentialSource, Draft, Inject, Manifest};
 
-pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
+pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Path) -> String {
     let name = manifest.metadata.name.as_str();
     let image = manifest.runtime.image.text();
     let cpu = manifest.runtime.resources.cpu.to_string();
     let memory = manifest.runtime.resources.memory.to_string();
-    let workspace = manifest.runtime.filesystem.workspace.path.as_str();
+    let workspace = resolve_bind_source(
+        manifest_dir,
+        manifest.runtime.filesystem.workspace.path.as_str(),
+    );
     let tmp = manifest.runtime.filesystem.tmp_size.to_string();
     let has_egress = !manifest.runtime.network.egress.is_empty();
 
+    let mut used_targets: HashMap<String, usize> = HashMap::new();
     let mut mounts = String::new();
     for mount in &manifest.runtime.filesystem.mounts {
         let mode = match mount.mode {
             crate::manifest::model::MountMode::ReadOnly => "ro",
             crate::manifest::model::MountMode::ReadWrite => "rw",
         };
+        let target = unique_mount_target(mount.path.as_str(), &mut used_targets);
+        let source = resolve_bind_source(manifest_dir, mount.path.as_str());
         let _ = write!(
             mounts,
-            "      - type: bind\n        source: {}\n        target: /mnt/{}\n        read_only: {}\n",
-            mount.path.as_str(),
-            sanitize_name(mount.path.as_str()),
+            "      - type: bind\n        source: {source}\n        target: /mnt/{target}\n        read_only: {}\n",
             mode == "ro"
         );
     }
@@ -34,6 +40,7 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
         "      - internal\n"
     };
 
+    let agent_env_extras = agent_credential_environment(manifest);
     let proxy_environment = egress_proxy_environment(manifest);
     let networks_block = if has_egress {
         "networks:
@@ -81,7 +88,7 @@ services:
       HTTPS_PROXY: http://egress-proxy:10000
       HTTP_PROXY: http://egress-proxy:10000
       NO_PROXY: localhost,127.0.0.1
-
+{agent_env_extras}
   egress-proxy:
     image: envoyproxy/envoy:v1.31.5
     container_name: kekkai-{name}-egress
@@ -101,6 +108,49 @@ services:
 {proxy_environment}
 {networks_block}"
     )
+}
+
+/// Resolves a bind mount source against the manifest directory as an absolute path.
+fn resolve_bind_source(manifest_dir: &Path, declared: &str) -> String {
+    let path = Path::new(declared);
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        manifest_dir.join(path)
+    };
+    normalize_path(&joined).display().to_string()
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let _ = out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
+fn agent_credential_environment(manifest: &Manifest<Draft>) -> String {
+    let mut out = String::new();
+    for cred in &manifest.credentials {
+        if cred.inject != Inject::Env {
+            continue;
+        }
+        let CredentialSource::Env { var } = &cred.source else {
+            continue;
+        };
+        let _ = writeln!(out, "      {}: ${{{}}}", var.as_str(), var.as_str());
+    }
+    out
 }
 
 fn egress_proxy_environment(manifest: &Manifest<Draft>) -> String {
@@ -129,8 +179,57 @@ fn egress_proxy_environment(manifest: &Manifest<Draft>) -> String {
     }
 }
 
+fn unique_mount_target(path: &str, used: &mut HashMap<String, usize>) -> String {
+    let base = sanitize_name(path);
+    let count = used.entry(base.clone()).or_insert(0);
+    *count = count.saturating_add(1);
+    if *count == 1 {
+        base
+    } else {
+        format!("{base}-{count}")
+    }
+}
+
 fn sanitize_name(path: &str) -> String {
-    path.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
+    let trimmed = path
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .trim_end_matches('/');
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in trimmed.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let out = out.trim_matches('-').to_owned();
+    if out.is_empty() {
+        "mount".to_owned()
+    } else {
+        out
+    }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::{sanitize_name, unique_mount_target};
+    use std::collections::HashMap;
+
+    #[test]
+    fn sanitize_strips_dot_slash_and_collapses_dashes() {
+        assert_eq!(sanitize_name("./docs"), "docs");
+        assert_eq!(sanitize_name("./a/b"), "a-b");
+        assert_eq!(sanitize_name("./a-b"), "a-b");
+    }
+
+    #[test]
+    fn unique_targets_disambiguate_collisions() {
+        let mut used = HashMap::new();
+        assert_eq!(unique_mount_target("./a/b", &mut used), "a-b");
+        assert_eq!(unique_mount_target("./a-b", &mut used), "a-b-2");
+    }
 }

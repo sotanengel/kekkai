@@ -264,5 +264,5 @@ fn load_policy_json(
             return fs::read_to_string(&path).map_err(|err| (path, err));
         }
     }
-    Ok(generate::artifacts(manifest, text, hash).policy_json)
+    Ok(generate::artifacts(manifest, text, hash, manifest_dir).policy_json)
 }

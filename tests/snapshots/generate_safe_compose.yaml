@@ -17,15 +17,15 @@ services:
       - internal
     volumes:
       - type: bind
-        source: ./workspace
+        source: /project/workspace
         target: /workspace
       - type: tmpfs
         target: /tmp
         tmpfs:
           size: 512Mi
       - type: bind
-        source: ./docs
-        target: /mnt/--docs
+        source: /project/docs
+        target: /mnt/docs
         read_only: true
     depends_on:
       - egress-proxy
