@@ -1,6 +1,54 @@
 # kekkai
 Generate a default-deny sandbox for your AI agent in one command. plan catches over-broad permissions before apply.
 
+## Usage
+
+### `kekkai validate`
+
+```sh
+kekkai validate
+kekkai validate --file path/to/harness.yaml
+kekkai validate --format json
+```
+
+Checks the manifest without touching anything else: YAML syntax, the schema,
+and the rules that need only the manifest itself (for example, unresolved
+names, missing resource limits, and tools that run a shell). It reads no other
+files and starts nothing.
+
+Without `--file`, kekkai looks for `harness.yaml` in the current directory and
+then in each parent directory.
+
+Human output starts with the manifest path and the start of its SHA-256 hash,
+then lists every problem with its rule ID, place (with line and column), reason,
+and fix. Output goes to stdout when validation succeeds and to stderr when it
+fails.
+
+### Common flags
+
+| Flag | Effect |
+| --- | --- |
+| `--file <PATH>` | Use this manifest instead of searching for `harness.yaml`. |
+| `--format human\|json` | `human` (default) or `json`. Once the command line is valid, JSON is exactly one document on stdout, even when the manifest is missing or broken. |
+| `--verbose` | Also list the rules that ran and passed, and name the rules `validate` does not run. |
+| `--quiet` | Print errors only. A run with only warnings prints nothing. |
+| `--no-color` | Disable color. Setting `NO_COLOR` does the same. |
+
+`--verbose` and `--quiet` cannot be used together.
+
+The JSON document has `schema_version` (currently `1`), `command`,
+`manifest_hash` (`sha256:<hex>` of the manifest bytes, or `null` when the file
+could not be read), `checks` (each with `rule`, `severity`, `path`, `message`,
+and `fix`), and `summary` (`errors` and `warnings`).
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | No errors. Warnings may still be reported. |
+| `1` | One or more rules reported an error. |
+| `2` | The manifest could not be checked: it is missing or unreadable, is not valid YAML, or breaks the schema (for example an unknown field or a duplicate tool or credential name). Invalid command-line arguments also exit with `2`. |
+
 ## Development
 
 ### Tools
@@ -37,6 +85,10 @@ pinact run --check
 pre-commit run --all-files
 pre-commit run --all-files --hook-stage pre-push
 ```
+
+`tests/output.rs` compares whole outputs with the files in `tests/snapshots/`.
+After an intended change to the output, regenerate them with
+`KEKKAI_UPDATE_SNAPSHOTS=1 cargo test --test output` and review the diff.
 
 ### Takumi Guard
 
