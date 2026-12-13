@@ -1,0 +1,13 @@
+[package]
+name = "kekkai"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Generate and inspect a default-deny sandbox for AI agents from a declarative manifest."
+repository = "https://github.com/sotanengel/kekkai"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
