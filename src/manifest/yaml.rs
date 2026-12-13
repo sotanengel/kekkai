@@ -6,7 +6,9 @@
 //! schema can resolve types with the YAML 1.2 core schema (where `yes`, `no`,
 //! `on`, and `off` stay strings).
 
-use super::error::{Location, SchemaError};
+use saphyr_parser::{Event, Marker, Parser, ScalarStyle, ScanError, Span, Tag};
+
+use super::error::{Location, SchemaError, SchemaErrorKind};
 use super::path::FieldPath;
 
 /// The deepest nesting of sequences and mappings that is read.
@@ -76,15 +78,107 @@ impl Scalar {
     /// Resolves the scalar with the YAML 1.2 core schema.
     #[must_use]
     pub fn resolve(&self) -> Resolved<'_> {
-        Resolved::Str(&self.text)
+        let text = self.text.as_str();
+        if !self.plain {
+            return Resolved::Str(text);
+        }
+        match text {
+            "" | "~" | "null" | "Null" | "NULL" => return Resolved::Null,
+            "true" | "True" | "TRUE" => return Resolved::Bool(true),
+            "false" | "False" | "FALSE" => return Resolved::Bool(false),
+            ".nan" | ".NaN" | ".NAN" => return Resolved::Float(f64::NAN),
+            _ => {}
+        }
+        if let Some(int) = resolve_int(text) {
+            return int;
+        }
+        if let Some(float) = resolve_float(text) {
+            return Resolved::Float(float);
+        }
+        Resolved::Str(text)
     }
+}
+
+/// Core schema integers: `[-+]?[0-9]+`, `0o[0-7]+`, `0x[0-9a-fA-F]+`.
+///
+/// Returns `None` when `text` is not an integer at all.
+fn resolve_int(text: &str) -> Option<Resolved<'static>> {
+    let (digits, radix) = if let Some(octal) = text.strip_prefix("0o") {
+        (octal, 8)
+    } else if let Some(hex) = text.strip_prefix("0x") {
+        (hex, 16)
+    } else {
+        let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+        if unsigned.is_empty() || !unsigned.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        return Some(Resolved::Int(text.parse::<i64>().ok()));
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    Some(Resolved::Int(i64::from_str_radix(digits, radix).ok()))
+}
+
+/// Core schema floats:
+/// `[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?` and `[-+]?\.inf`.
+fn resolve_float(text: &str) -> Option<f64> {
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if matches!(unsigned, ".inf" | ".Inf" | ".INF") {
+        return Some(if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+
+    let bytes = unsigned.as_bytes();
+    let count_digits = |from: usize| {
+        bytes.get(from..).map_or(0, |rest| {
+            rest.iter().take_while(|b| b.is_ascii_digit()).count()
+        })
+    };
+    let mut pos = count_digits(0);
+    let integer_digits = pos;
+    let mut fraction_digits = 0;
+    if bytes.get(pos) == Some(&b'.') {
+        fraction_digits = count_digits(pos + 1);
+        pos += 1 + fraction_digits;
+    }
+    if integer_digits == 0 && fraction_digits == 0 {
+        return None;
+    }
+    if matches!(bytes.get(pos), Some(b'e' | b'E')) {
+        pos += 1;
+        if matches!(bytes.get(pos), Some(b'-' | b'+')) {
+            pos += 1;
+        }
+        let exponent_digits = count_digits(pos);
+        if exponent_digits == 0 {
+            return None;
+        }
+        pos += exponent_digits;
+    }
+    if pos != bytes.len() {
+        return None;
+    }
+    text.parse::<f64>().ok()
 }
 
 impl Resolved<'_> {
     /// The type name used in error messages.
     #[must_use]
     pub fn type_name(&self) -> &'static str {
-        ""
+        match self {
+            Self::Null => "null",
+            Self::Bool(_) => "真偽値",
+            Self::Int(_) => "整数",
+            Self::Float(_) => "小数",
+            Self::Str(_) => "文字列",
+        }
     }
 }
 
@@ -92,7 +186,11 @@ impl Value {
     /// The type name used in error messages.
     #[must_use]
     pub fn type_name(&self) -> &'static str {
-        ""
+        match self {
+            Self::Scalar(scalar) => scalar.resolve().type_name(),
+            Self::Sequence(_) => "配列",
+            Self::Mapping(_) => "マッピング",
+        }
     }
 }
 
@@ -104,14 +202,265 @@ impl Value {
 /// than one document, an anchor, alias, or tag, a non-string or duplicate
 /// key, or nesting deeper than [`MAX_DEPTH`].
 pub fn parse(text: &str) -> Result<Node, SchemaError> {
-    let _ = text;
+    Loader {
+        events: Parser::new_from_str(text),
+    }
+    .document()
+}
+
+type Spanned<'input> = (Event<'input>, Span);
+
+struct Loader<I> {
+    events: I,
+}
+
+impl<'input, I> Loader<I>
+where
+    I: Iterator<Item = Result<Spanned<'input>, ScanError>>,
+{
+    fn document(&mut self) -> Result<Node, SchemaError> {
+        let (event, span) = self.next()?;
+        if !matches!(event, Event::StreamStart) {
+            return Err(unexpected(&event, span));
+        }
+        let (event, span) = self.next()?;
+        match event {
+            Event::DocumentStart(_) => {}
+            Event::StreamEnd => {
+                return Err(SchemaError::new(
+                    SchemaErrorKind::Empty,
+                    FieldPath::root(),
+                    None,
+                    "宣言ファイルに YAML の文書がありません。",
+                    "apiVersion、kind、metadata、model、runtime、limits を書いてください。",
+                ));
+            }
+            other => return Err(unexpected(&other, span)),
+        }
+
+        let (event, span) = self.next()?;
+        let root = self.node(event, span, &FieldPath::root(), 0)?;
+
+        let (event, span) = self.next()?;
+        if !matches!(event, Event::DocumentEnd) {
+            return Err(unexpected(&event, span));
+        }
+        let (event, span) = self.next()?;
+        match event {
+            Event::StreamEnd => Ok(root),
+            Event::DocumentStart(_) => Err(SchemaError::new(
+                SchemaErrorKind::MultipleDocuments,
+                FieldPath::root(),
+                Some(location(span.start)),
+                "宣言ファイルに YAML の文書が2つ以上あります（`---` で区切られています）。",
+                "宣言は1つの文書にまとめ、2つ目以降の `---` を削除してください。",
+            )),
+            other => Err(unexpected(&other, span)),
+        }
+    }
+
+    fn next(&mut self) -> Result<Spanned<'input>, SchemaError> {
+        match self.events.next() {
+            Some(Ok(spanned)) => Ok(spanned),
+            Some(Err(err)) => Err(syntax_error(&err)),
+            None => Err(SchemaError::new(
+                SchemaErrorKind::Syntax,
+                FieldPath::root(),
+                None,
+                "YAML の構文エラー: 文書が途中で終わっています。",
+                "宣言ファイルが途中で切れていないか確認してください。",
+            )),
+        }
+    }
+
+    fn node(
+        &mut self,
+        event: Event<'input>,
+        span: Span,
+        path: &FieldPath,
+        depth: usize,
+    ) -> Result<Node, SchemaError> {
+        let start = location(span.start);
+        match event {
+            Event::Scalar(text, style, anchor, tag) => {
+                reject_anchor_and_tag(anchor, tag.as_deref(), path, start)?;
+                Ok(Node {
+                    value: Value::Scalar(Scalar {
+                        text: text.into_owned(),
+                        plain: matches!(style, ScalarStyle::Plain),
+                    }),
+                    location: start,
+                })
+            }
+            Event::SequenceStart(anchor, tag) => {
+                reject_anchor_and_tag(anchor, tag.as_deref(), path, start)?;
+                check_depth(depth, path, start)?;
+                let mut items = Vec::new();
+                loop {
+                    let (event, span) = self.next()?;
+                    if matches!(event, Event::SequenceEnd) {
+                        break;
+                    }
+                    let item = self.node(event, span, &path.index(items.len()), depth + 1)?;
+                    items.push(item);
+                }
+                Ok(Node {
+                    value: Value::Sequence(items),
+                    location: start,
+                })
+            }
+            Event::MappingStart(anchor, tag) => {
+                reject_anchor_and_tag(anchor, tag.as_deref(), path, start)?;
+                check_depth(depth, path, start)?;
+                self.mapping(path, depth, start)
+            }
+            Event::Alias(_) => Err(anchor_or_alias_error(path, start, "エイリアス（*名前）")),
+            other => Err(unexpected(&other, span)),
+        }
+    }
+
+    fn mapping(
+        &mut self,
+        path: &FieldPath,
+        depth: usize,
+        start: Location,
+    ) -> Result<Node, SchemaError> {
+        let mut entries: Vec<Entry> = Vec::new();
+        loop {
+            let (event, span) = self.next()?;
+            let key_location = location(span.start);
+            let key = match event {
+                Event::MappingEnd => break,
+                Event::Scalar(text, _, anchor, tag) => {
+                    reject_anchor_and_tag(anchor, tag.as_deref(), path, key_location)?;
+                    text.into_owned()
+                }
+                Event::Alias(_) => {
+                    return Err(anchor_or_alias_error(
+                        path,
+                        key_location,
+                        "エイリアス（*名前）",
+                    ));
+                }
+                _ => {
+                    return Err(SchemaError::new(
+                        SchemaErrorKind::ComplexKey,
+                        path.clone(),
+                        Some(key_location),
+                        "マッピングのキーに配列やマッピングが使われています。キーは文字列だけです。",
+                        "`名前: 値` の形で、キーを文字列にしてください。",
+                    ));
+                }
+            };
+            let key_path = path.field(&key);
+            if let Some(first) = entries.iter().find(|entry| entry.key == key) {
+                return Err(SchemaError::new(
+                    SchemaErrorKind::DuplicateKey,
+                    key_path,
+                    Some(key_location),
+                    format!(
+                        "キー {key} が重複しています（最初は{}行{}列）。後に書いた値で前の値が上書きされると、権限が意図せず変わるためエラーにしています。",
+                        first.key_location.line, first.key_location.column
+                    ),
+                    format!("{key} を1つにまとめ、もう一方を削除してください。"),
+                ));
+            }
+            let (event, span) = self.next()?;
+            let value = self.node(event, span, &key_path, depth + 1)?;
+            entries.push(Entry {
+                key,
+                key_location,
+                value,
+            });
+        }
+        Ok(Node {
+            value: Value::Mapping(entries),
+            location: start,
+        })
+    }
+}
+
+fn location(marker: Marker) -> Location {
+    Location {
+        line: marker.line(),
+        column: marker.col() + 1,
+    }
+}
+
+fn check_depth(depth: usize, path: &FieldPath, start: Location) -> Result<(), SchemaError> {
+    if depth < MAX_DEPTH {
+        return Ok(());
+    }
     Err(SchemaError::new(
-        super::error::SchemaErrorKind::Internal,
-        FieldPath::root(),
-        None,
-        "",
-        "",
+        SchemaErrorKind::TooDeep,
+        path.clone(),
+        Some(start),
+        format!("配列やマッピングの入れ子が{MAX_DEPTH}段を超えています。"),
+        "宣言のスキーマに合わせて入れ子を浅くしてください。",
     ))
+}
+
+fn reject_anchor_and_tag(
+    anchor: usize,
+    tag: Option<&Tag>,
+    path: &FieldPath,
+    start: Location,
+) -> Result<(), SchemaError> {
+    if anchor != 0 {
+        return Err(anchor_or_alias_error(path, start, "アンカー（&名前）"));
+    }
+    if let Some(tag) = tag {
+        return Err(SchemaError::new(
+            SchemaErrorKind::Tag,
+            path.clone(),
+            Some(start),
+            format!(
+                "タグ {} が使われています。宣言ではタグを使えません。",
+                display_tag(tag)
+            ),
+            "タグを外し、値をそのまま書いてください。文字列にしたい値は \"...\" で囲んでください。",
+        ));
+    }
+    Ok(())
+}
+
+fn display_tag(tag: &Tag) -> String {
+    match tag.handle.as_str() {
+        "tag:yaml.org,2002:" => format!("!!{}", tag.suffix),
+        handle => format!("{handle}{}", tag.suffix),
+    }
+}
+
+fn anchor_or_alias_error(path: &FieldPath, start: Location, what: &str) -> SchemaError {
+    SchemaError::new(
+        SchemaErrorKind::AnchorOrAlias,
+        path.clone(),
+        Some(start),
+        format!(
+            "{what}が使われています。宣言では権限がどこで与えられているかを1か所で読めるよう、アンカーとエイリアスを使えません。"
+        ),
+        "参照先の値をこの場所に直接書いてください。",
+    )
+}
+
+fn syntax_error(err: &ScanError) -> SchemaError {
+    SchemaError::new(
+        SchemaErrorKind::Syntax,
+        FieldPath::root(),
+        Some(location(*err.marker())),
+        format!("YAML の構文エラー: {}", err.info()),
+        "表示された位置の前後のインデント、引用符、括弧の対応を確認してください。",
+    )
+}
+
+fn unexpected(event: &Event<'_>, span: Span) -> SchemaError {
+    SchemaError::new(
+        SchemaErrorKind::Syntax,
+        FieldPath::root(),
+        Some(location(span.start)),
+        format!("YAML の構文エラー: 予期しない要素 {event:?} があります。"),
+        "表示された位置の前後のインデント、引用符、括弧の対応を確認してください。",
+    )
 }
 
 #[cfg(test)]

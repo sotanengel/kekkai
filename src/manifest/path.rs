@@ -35,15 +35,19 @@ impl FieldPath {
     /// This path extended by a mapping key.
     #[must_use]
     pub fn field(&self, name: &str) -> Self {
-        let _ = name;
-        Self::default()
+        self.with(Segment::Field(name.to_owned()))
     }
 
     /// This path extended by an array index.
     #[must_use]
     pub fn index(&self, index: usize) -> Self {
-        let _ = index;
-        Self::default()
+        self.with(Segment::Index(index))
+    }
+
+    fn with(&self, segment: Segment) -> Self {
+        let mut segments = self.0.clone();
+        segments.push(segment);
+        Self(segments)
     }
 
     /// Whether this is the path of the whole document.
@@ -61,23 +65,81 @@ impl FieldPath {
     /// The path one step closer to the root, or `None` for the root.
     #[must_use]
     pub fn parent(&self) -> Option<Self> {
-        None
+        let (_, rest) = self.0.split_last()?;
+        Some(Self(rest.to_vec()))
     }
 
     /// Reads the canonical form: `name`, `name.child`, and `name[0]` steps.
+    ///
+    /// Names are lower-case snake case like the schema's keys. Indices are
+    /// decimal without leading zeros.
     ///
     /// # Errors
     ///
     /// Returns where the text stops matching the grammar.
     pub fn parse(text: &str) -> Result<Self, FieldPathSyntaxError> {
-        let _ = text;
-        Err(FieldPathSyntaxError { offset: 0 })
+        let bytes = text.as_bytes();
+        let mut segments = Vec::new();
+        let mut pos = 0;
+        loop {
+            let name_end = scan_name(bytes, pos);
+            if name_end == pos {
+                return Err(FieldPathSyntaxError { offset: pos });
+            }
+            segments.push(Segment::Field(text[pos..name_end].to_owned()));
+            pos = name_end;
+
+            while bytes.get(pos) == Some(&b'[') {
+                let start = pos + 1;
+                let digits_end = start
+                    + bytes[start..]
+                        .iter()
+                        .take_while(|b| b.is_ascii_digit())
+                        .count();
+                let digits = &text[start..digits_end];
+                let leading_zero = digits.len() > 1 && digits.starts_with('0');
+                let index = match digits.parse::<usize>() {
+                    Ok(index) if !leading_zero => index,
+                    _ => return Err(FieldPathSyntaxError { offset: start }),
+                };
+                if bytes.get(digits_end) != Some(&b']') {
+                    return Err(FieldPathSyntaxError { offset: digits_end });
+                }
+                segments.push(Segment::Index(index));
+                pos = digits_end + 1;
+            }
+
+            match bytes.get(pos) {
+                None => return Ok(Self(segments)),
+                Some(b'.') => pos += 1,
+                Some(_) => return Err(FieldPathSyntaxError { offset: pos }),
+            }
+        }
     }
+}
+
+/// Returns the end of the `[a-z_][a-z0-9_]*` name starting at `start`.
+fn scan_name(bytes: &[u8], start: usize) -> usize {
+    match bytes.get(start) {
+        Some(b) if b.is_ascii_lowercase() || *b == b'_' => {}
+        _ => return start,
+    }
+    start
+        + bytes[start..]
+            .iter()
+            .take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || **b == b'_')
+            .count()
 }
 
 impl fmt::Display for FieldPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = f;
+        for (i, segment) in self.0.iter().enumerate() {
+            match segment {
+                Segment::Field(name) if i == 0 => f.write_str(name)?,
+                Segment::Field(name) => write!(f, ".{name}")?,
+                Segment::Index(index) => write!(f, "[{index}]")?,
+            }
+        }
         Ok(())
     }
 }
