@@ -2,6 +2,7 @@
 
 pub mod decode;
 pub mod error;
+pub mod hash;
 pub mod interpolation;
 pub mod model;
 pub mod path;
@@ -34,10 +35,18 @@ pub struct ParsedManifest {
 /// Returns the first structural schema violation.
 pub fn parse_manifest(text: &str) -> Result<ParsedManifest, SchemaError> {
     let root = yaml::parse(text)?;
-    let manifest = decode::decode(&root)?;
+    let source_map = SourceMap::build(&root);
+    let manifest = decode::decode(&root).map_err(|mut err| {
+        // Some checks, such as unique names, run on decoded values that
+        // carry no position; the field's path still finds it.
+        if err.location.is_none() {
+            err.location = source_map.locate(&err.path);
+        }
+        err
+    })?;
     Ok(ParsedManifest {
         manifest,
-        source_map: SourceMap::build(&root),
+        source_map,
     })
 }
 
@@ -107,6 +116,23 @@ mod tests {
         bytes.push(b'#');
         bytes.resize(MAX_MANIFEST_BYTES, b'#');
         assert!(parse_manifest_bytes(&bytes).is_ok());
+    }
+
+    #[test]
+    fn a_duplicate_name_is_located_at_the_second_declaration() {
+        const SAFE: &str = include_str!("../../tests/fixtures/safe.yaml");
+        for (from, to, line) in [
+            ("  - name: slack-draft", "  - name: doc-search", 48),
+            (
+                "  - name: slack-bot-token",
+                "  - name: anthropic-api-key",
+                66,
+            ),
+        ] {
+            let err = parse_manifest_bytes(SAFE.replacen(from, to, 1).as_bytes()).unwrap_err();
+            assert_eq!(err.kind, SchemaErrorKind::DuplicateName);
+            assert_eq!(err.location, Some(Location { line, column: 5 }), "{to}");
+        }
     }
 
     #[test]

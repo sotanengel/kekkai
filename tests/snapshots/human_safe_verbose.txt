@@ -1,0 +1,16 @@
+$ kekkai validate --verbose
+exit: 0
+--- stdout ---
+宣言: harness.yaml (sha256:7ef3ec8a17e2...)
+
+検査したルール:
+  合格  [HARNESS-E008] 検査内容: コストまたは時間の上限が設定されていません
+  合格  [HARNESS-E009] 検査内容: 宣言内の名前参照が解決できません
+  合格  [HARNESS-E011] 検査内容: toolがシェル経由で実行されます
+validateの対象外のルール（検査していないため、合格とはみなしません）:
+  HARNESS-E001, HARNESS-E002, HARNESS-E003, HARNESS-E004, HARNESS-E005, HARNESS-E006, HARNESS-E007,
+  HARNESS-E010, HARNESS-E012, HARNESS-E013, HARNESS-E014, HARNESS-W001, HARNESS-W002, HARNESS-W003,
+  HARNESS-W004, HARNESS-W005, HARNESS-W006, HARNESS-W007, HARNESS-W008
+
+validate成功: エラー 0、警告 0。
+--- stderr ---

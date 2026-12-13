@@ -1,0 +1,4 @@
+$ kekkai validate --quiet
+exit: 0
+--- stdout ---
+--- stderr ---

@@ -1,0 +1,7 @@
+$ kekkai validate
+exit: 0
+--- stdout ---
+宣言: harness.yaml (sha256:7ef3ec8a17e2...)
+
+validate成功: エラー 0、警告 0。
+--- stderr ---

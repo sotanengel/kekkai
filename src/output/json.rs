@@ -3,83 +3,181 @@
 //! The document always goes to stdout as one JSON object followed by a
 //! newline, and never mixes with human text. It carries
 //! `"schema_version": 1`; adding fields is compatible, removing or changing
-//! them is not.
+//! them is not. Keys come in the order the structs below declare them.
+//!
+//! [`Check`] and [`Summary`] are meant to be shared with `plan` output,
+//! which adds its own fields beside them.
 
-use std::fmt::Write as _;
+use std::io;
+
+use serde::Serialize;
+use serde_json::ser::Formatter;
 
 use super::{Options, Rendered, Verbosity};
-use crate::commands::validate::{Finding, Outcome, Report};
-use crate::diagnostic::RuleId;
+use crate::commands::validate::{Finding, Outcome, Place, Report};
+use crate::diagnostic::{RuleId, Severity};
 use crate::manifest::error::Location;
+use crate::manifest::hash::ManifestHash;
 use crate::manifest::path::FieldPath;
 use crate::names;
 
 /// Version of the JSON documents this module writes.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// How a command ended, as far as the manifest is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// No errors; warnings may be present.
+    Pass,
+    /// At least one rule error.
+    Fail,
+    /// A structural schema violation stopped the checks.
+    Invalid,
+    /// The manifest could not be read.
+    Error,
+}
+
+/// One rule finding (`checks[]`).
+#[derive(Debug, Clone, Serialize)]
+pub struct Check<'a> {
+    /// The rule ID, such as `HARNESS-E009`.
+    pub rule: RuleId,
+    /// `error` or `warning`.
+    pub severity: Severity,
+    /// The field at fault, in the canonical indexed form used by waivers.
+    pub path: &'a FieldPath,
+    /// Where that field is, when it is present in the text.
+    pub location: Option<Location>,
+    /// Other fields the finding involves.
+    pub related: Vec<Related<'a>>,
+    /// Why it is a problem.
+    pub message: &'a str,
+    /// A concrete rewrite.
+    pub fix: &'a str,
+}
+
+/// One entry of `checks[].related`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Related<'a> {
+    /// The field, in the canonical indexed form.
+    pub path: &'a FieldPath,
+    /// Where it is, when it is present in the text.
+    pub location: Option<Location>,
+}
+
+/// Counts of findings by severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Summary {
+    /// Findings with error severity.
+    pub errors: usize,
+    /// Findings with warning severity.
+    pub warnings: usize,
+}
+
+impl<'a> From<&'a Finding> for Check<'a> {
+    fn from(finding: &'a Finding) -> Self {
+        let diagnostic = &finding.diagnostic;
+        Self {
+            rule: diagnostic.rule,
+            severity: diagnostic.severity,
+            path: &finding.place.path,
+            location: finding.place.location,
+            related: finding.related.iter().map(Related::from).collect(),
+            message: &diagnostic.message,
+            fix: &diagnostic.fix,
+        }
+    }
+}
+
+impl<'a> From<&'a Place> for Related<'a> {
+    fn from(place: &'a Place) -> Self {
+        Self {
+            path: &place.path,
+            location: place.location,
+        }
+    }
+}
+
+/// Why no checks ran: a schema violation or an unreadable file.
+#[derive(Debug, Serialize)]
+struct ErrorDetail<'a> {
+    kind: &'static str,
+    path: Option<&'a FieldPath>,
+    location: Option<Location>,
+    message: String,
+    fix: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ValidateDocument<'a> {
+    schema_version: u32,
+    command: &'static str,
+    manifest: Option<String>,
+    manifest_hash: Option<ManifestHash>,
+    status: Status,
+    rules: &'a [RuleId],
+    checks: Vec<Check<'a>>,
+    summary: Summary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<ErrorDetail<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+struct VersionDocument {
+    schema_version: u32,
+    command: &'static str,
+    name: &'static str,
+    version: &'static str,
+}
+
 /// Renders a `validate` report.
 ///
 /// `--quiet` suppresses the document only when validation passed.
 #[must_use]
 pub fn validate(report: &Report, options: Options) -> Rendered {
-    let (status, rules, findings): (&str, &[RuleId], &[Finding]) = match &report.outcome {
-        Outcome::Checked { findings, rules } if report.errors() > 0 => ("fail", rules, findings),
-        Outcome::Checked { findings, rules } => ("pass", rules, findings),
-        Outcome::Invalid(_) => ("invalid", &[], &[]),
-        Outcome::Unloadable(_) => ("error", &[], &[]),
+    let (status, rules, findings): (Status, &[RuleId], &[Finding]) = match &report.outcome {
+        Outcome::Checked { findings, rules } if report.errors() > 0 => {
+            (Status::Fail, rules, findings)
+        }
+        Outcome::Checked { findings, rules } => (Status::Pass, rules, findings),
+        Outcome::Invalid(_) => (Status::Invalid, &[], &[]),
+        Outcome::Unloadable(_) => (Status::Error, &[], &[]),
     };
-    if status == "pass" && options.verbosity == Verbosity::Quiet {
+    if status == Status::Pass && options.verbosity == Verbosity::Quiet {
         return Rendered::default();
     }
-
-    let mut fields = vec![
-        ("schema_version", SCHEMA_VERSION.to_string()),
-        ("command", string("validate")),
-        (
-            "manifest",
-            report
-                .file
-                .as_ref()
-                .map_or_else(null, |file| string(&file.display().to_string())),
-        ),
-        ("status", string(status)),
-        (
-            "rules",
-            array(rules.iter().map(|rule| string(&rule.to_string()))),
-        ),
-        ("checks", array(findings.iter().map(check))),
-        (
-            "summary",
-            object(&[
-                ("errors", report.errors().to_string()),
-                ("warnings", report.warnings().to_string()),
-            ]),
-        ),
-    ];
-    match &report.outcome {
-        Outcome::Checked { .. } => {}
-        Outcome::Invalid(err) => fields.push((
-            "error",
-            object(&[
-                ("kind", string(err.kind.as_str())),
-                ("path", string(&err.path.to_string())),
-                ("location", location(err.location)),
-                ("message", string(&err.reason)),
-                ("fix", string(&err.fix)),
-            ]),
-        )),
-        Outcome::Unloadable(err) => fields.push((
-            "error",
-            object(&[
-                ("kind", string(err.kind())),
-                ("path", null()),
-                ("location", null()),
-                ("message", string(&err.to_string())),
-                ("fix", string(&err.fix())),
-            ]),
-        )),
-    }
-    document(&object(&fields))
+    let error = match &report.outcome {
+        Outcome::Checked { .. } => None,
+        Outcome::Invalid(err) => Some(ErrorDetail {
+            kind: err.kind.as_str(),
+            path: Some(&err.path),
+            location: err.location,
+            message: err.reason.clone(),
+            fix: err.fix.clone(),
+        }),
+        Outcome::Unloadable(err) => Some(ErrorDetail {
+            kind: err.kind(),
+            path: None,
+            location: None,
+            message: err.to_string(),
+            fix: err.fix(),
+        }),
+    };
+    document(&ValidateDocument {
+        schema_version: SCHEMA_VERSION,
+        command: "validate",
+        manifest: report.file.as_ref().map(|file| file.display().to_string()),
+        manifest_hash: report.hash,
+        status,
+        rules,
+        checks: findings.iter().map(Check::from).collect(),
+        summary: Summary {
+            errors: report.errors(),
+            warnings: report.warnings(),
+        },
+        error,
+    })
 }
 
 /// Renders `kekkai version`.
@@ -88,83 +186,67 @@ pub fn version(options: Options) -> Rendered {
     if options.verbosity == Verbosity::Quiet {
         return Rendered::default();
     }
-    document(&object(&[
-        ("schema_version", SCHEMA_VERSION.to_string()),
-        ("command", string("version")),
-        ("name", string(names::COMMAND)),
-        ("version", string(env!("CARGO_PKG_VERSION"))),
-    ]))
-}
-
-/// A JSON string literal for `text`.
-#[must_use]
-pub fn string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn check(finding: &Finding) -> String {
-    let diagnostic = &finding.diagnostic;
-    object(&[
-        ("rule", string(&diagnostic.rule.to_string())),
-        ("severity", string(diagnostic.severity.as_str())),
-        ("path", path(&diagnostic.path)),
-        ("location", location(finding.location)),
-        ("message", string(&diagnostic.message)),
-        ("fix", string(&diagnostic.fix)),
-    ])
-}
-
-fn path(path: &FieldPath) -> String {
-    string(&path.to_string())
-}
-
-fn location(location: Option<Location>) -> String {
-    location.map_or_else(null, |location| {
-        object(&[
-            ("line", location.line.to_string()),
-            ("column", location.column.to_string()),
-        ])
+    document(&VersionDocument {
+        schema_version: SCHEMA_VERSION,
+        command: "version",
+        name: names::COMMAND,
+        version: env!("CARGO_PKG_VERSION"),
     })
 }
 
-fn null() -> String {
-    "null".to_owned()
+/// Compact JSON that also escapes the control characters JSON allows raw
+/// (DEL and the C1 range), so that output shown on a terminal cannot carry
+/// terminal control sequences.
+struct ControlEscaping;
+
+impl Formatter for ControlEscaping {
+    fn write_string_fragment<W>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
+    where
+        W: ?Sized + io::Write,
+    {
+        let mut rest = fragment;
+        while let Some(at) = rest.find(char::is_control) {
+            let (plain, tail) = rest.split_at(at);
+            writer.write_all(plain.as_bytes())?;
+            let mut chars = tail.chars();
+            if let Some(c) = chars.next() {
+                write!(writer, "\\u{:04x}", u32::from(c))?;
+            }
+            rest = chars.as_str();
+        }
+        writer.write_all(rest.as_bytes())
+    }
 }
 
-/// An object from keys and already-encoded values, in order.
-fn object(fields: &[(&str, String)]) -> String {
-    let members: Vec<String> = fields
-        .iter()
-        .map(|(key, value)| format!("{}:{value}", string(key)))
-        .collect();
-    format!("{{{}}}", members.join(","))
+/// Encodes `value` as one line of JSON.
+///
+/// # Errors
+///
+/// Fails only if a value cannot be represented in JSON.
+pub fn encode<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+    let mut out = Vec::new();
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut out,
+        ControlEscaping,
+    ))?;
+    String::from_utf8(out).map_err(|err| serde::ser::Error::custom(err.to_string()))
 }
 
-/// An array of already-encoded values.
-fn array(items: impl Iterator<Item = String>) -> String {
-    format!("[{}]", items.collect::<Vec<_>>().join(","))
-}
-
-fn document(json: &str) -> Rendered {
-    Rendered {
-        stdout: format!("{json}\n"),
-        stderr: String::new(),
+fn document<T: Serialize>(value: &T) -> Rendered {
+    match encode(value) {
+        Ok(json) => Rendered {
+            stdout: format!("{json}\n"),
+            ..Rendered::default()
+        },
+        Err(err) => Rendered {
+            stderr: format!(
+                "{}: JSON 出力を生成できませんでした（{err}）。{} の不具合です。報告してください。\n",
+                names::COMMAND,
+                names::COMMAND
+            ),
+            failed: true,
+            ..Rendered::default()
+        },
     }
 }
 
@@ -174,9 +256,13 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{string, validate, version};
-    use crate::commands::validate::{Outcome, Report, validate_bytes};
+    use super::{encode, validate, version};
+    use crate::commands::validate::{Finding, Outcome, Place, Report, validate_bytes};
+    use crate::diagnostic::{Diagnostic, RuleId};
     use crate::load::LoadError;
+    use crate::manifest::error::Location;
+    use crate::manifest::hash::ManifestHash;
+    use crate::manifest::path::FieldPath;
     use crate::output::{Color, Options, Rendered, Verbosity};
 
     const SAFE: &str = include_str!("../../tests/fixtures/safe.yaml");
@@ -208,7 +294,7 @@ mod tests {
             "日本語と絵文字 🦀",
             "\u{2028}\u{2029}",
         ] {
-            let encoded = string(text);
+            let encoded = encode(&text).unwrap();
             let decoded: String = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded, text, "{encoded}");
             assert!(!encoded.chars().any(char::is_control), "{encoded:?}");
@@ -221,10 +307,17 @@ mod tests {
         assert_eq!(doc["schema_version"], 1);
         assert_eq!(doc["command"], "validate");
         assert_eq!(doc["manifest"], "harness.yaml");
+        assert_eq!(
+            doc["manifest_hash"],
+            "sha256:7ef3ec8a17e24492027ddf9e8afd5a30f4d1fef42117b35f1e4c168fb1601729"
+        );
         assert_eq!(doc["status"], "pass");
         assert_eq!(doc["checks"], json!([]));
         assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 0}));
-        assert_eq!(doc["rules"], json!(["HARNESS-E008", "HARNESS-E011"]));
+        assert_eq!(
+            doc["rules"],
+            json!(["HARNESS-E008", "HARNESS-E009", "HARNESS-E011"])
+        );
         assert!(doc.get("error").is_none(), "{doc}");
     }
 
@@ -270,6 +363,7 @@ mod tests {
     fn a_file_that_cannot_be_loaded() {
         let report = Report {
             file: None,
+            hash: None,
             outcome: Outcome::Unloadable(LoadError::NotFound {
                 searched_from: PathBuf::from("/work/agent"),
             }),
@@ -320,5 +414,200 @@ mod tests {
         assert_eq!(doc["command"], "version");
         assert_eq!(doc["name"], "kekkai");
         assert_eq!(doc["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    fn place(path: &str, label: &str, location: Option<Location>) -> Place {
+        Place {
+            path: FieldPath::parse(path).unwrap(),
+            label: label.to_owned(),
+            location,
+        }
+    }
+
+    fn at(line: usize, column: usize) -> Location {
+        Location { line, column }
+    }
+
+    /// A checked report holding exactly `findings`.
+    fn report_of(findings: Vec<Finding>) -> Report {
+        Report {
+            file: Some(PathBuf::from("harness.yaml")),
+            hash: Some(ManifestHash::of(b"abc")),
+            outcome: Outcome::Checked {
+                findings,
+                rules: &[RuleId::MissingLimit],
+            },
+        }
+    }
+
+    fn finding(rule: RuleId, message: &str, fix: &str, related: Vec<Place>) -> Finding {
+        let path = FieldPath::parse("tools[0].input_trust").unwrap();
+        Finding {
+            diagnostic: Diagnostic::new(rule, path.clone(), message, fix)
+                .with_related(related.iter().map(|place| place.path.clone())),
+            place: place(
+                "tools[0].input_trust",
+                "tools[a].input_trust",
+                Some(at(3, 5)),
+            ),
+            related,
+        }
+    }
+
+    #[test]
+    fn every_check_has_the_required_fields() {
+        let doc = document(&render(BROKEN, Options::default()));
+        for check in doc["checks"].as_array().unwrap() {
+            for field in ["rule", "severity", "path", "message", "fix"] {
+                assert!(check[field].is_string(), "{field}: {check}");
+            }
+            assert_eq!(check["related"], json!([]), "{check}");
+        }
+        assert_eq!(
+            doc["manifest_hash"],
+            "sha256:df7a1c6726260f80ec12b947893093c5026164b070a635388229ad7bbf3a4596"
+        );
+    }
+
+    #[test]
+    fn related_fields_appear_beside_the_main_path() {
+        let report = report_of(vec![finding(
+            RuleId::UntrustedReaderWithExternalSender,
+            "m",
+            "f",
+            vec![
+                place("tools[1]", "tools[b]", Some(at(9, 5))),
+                place("tools[2].approval", "tools[c].approval", None),
+            ],
+        )]);
+        let doc = document(&validate(&report, Options::default()));
+        let check = &doc["checks"][0];
+        assert_eq!(check["path"], "tools[0].input_trust");
+        assert_eq!(check["location"], json!({"line": 3, "column": 5}));
+        assert_eq!(
+            check["related"],
+            json!([
+                {"path": "tools[1]", "location": {"line": 9, "column": 5}},
+                {"path": "tools[2].approval", "location": null},
+            ])
+        );
+    }
+
+    #[test]
+    fn plan_only_fields_are_absent() {
+        let mut texts = vec![
+            render(SAFE, Options::default()).stdout,
+            render(BROKEN, Options::default()).stdout,
+        ];
+        texts.push(render("apiVersion: harness/v2\n", Options::default()).stdout);
+        for text in texts {
+            for field in [
+                "changes",
+                "capability_diff",
+                "boundary_check",
+                "permission_increases",
+            ] {
+                assert!(!text.contains(&format!("\"{field}\"")), "{field}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn keys_come_in_a_fixed_order() {
+        let out = render(BROKEN, Options::default()).stdout;
+        let order = [
+            "\"schema_version\":",
+            "\"command\":",
+            "\"manifest\":",
+            "\"manifest_hash\":",
+            "\"status\":",
+            "\"rules\":",
+            "\"checks\":",
+            "\"summary\":",
+        ];
+        let positions: Vec<usize> = order
+            .iter()
+            .map(|key| out.find(key).unwrap_or_else(|| panic!("{key}: {out}")))
+            .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{out}");
+        let check_order = [
+            "\"rule\":",
+            "\"severity\":",
+            "\"path\":",
+            "\"location\":",
+            "\"related\":",
+            "\"message\":",
+            "\"fix\":",
+        ];
+        let first_check = &out[out.find("\"checks\":").unwrap()..];
+        let positions: Vec<usize> = check_order
+            .iter()
+            .map(|key| first_check.find(key).unwrap())
+            .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{out}");
+    }
+
+    #[test]
+    fn special_characters_survive() {
+        let nasty = "quote \" backslash \\ newline \n tab \t nul \u{0} esc \u{1b} del \u{7f} 日本語 🦀 \u{2028}";
+        let mut report = report_of(vec![finding(RuleId::MissingLimit, nasty, nasty, vec![])]);
+        report.file = Some(PathBuf::from(format!("dir/{nasty}.yaml")));
+        let doc = document(&validate(&report, Options::default()));
+        assert_eq!(doc["manifest"], format!("dir/{nasty}.yaml"));
+        assert_eq!(doc["checks"][0]["message"], nasty);
+        assert_eq!(doc["checks"][0]["fix"], nasty);
+
+        let text = BROKEN.replace(
+            r#"command: "mail-mcp --all""#,
+            r#"command: "mail \"mcp\" \\ \t 日本語""#,
+        );
+        let doc = document(&render(&text, Options::default()));
+        assert!(
+            doc["checks"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("mail \"mcp\" \\ \t 日本語"),
+            "{doc}"
+        );
+    }
+
+    #[test]
+    fn invalid_and_unreadable_manifests_still_carry_their_hash() {
+        let doc = document(&render("apiVersion: harness/v2\n", Options::default()));
+        assert_eq!(
+            doc["manifest_hash"],
+            ManifestHash::of(b"apiVersion: harness/v2\n").to_string()
+        );
+        let doc = document(&render("\u{feff}\u{0}", Options::default()));
+        assert!(doc["manifest_hash"].is_string(), "{doc}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_loaded_has_no_hash() {
+        let report = Report {
+            file: None,
+            hash: None,
+            outcome: Outcome::Unloadable(LoadError::NotFound {
+                searched_from: PathBuf::from("/work"),
+            }),
+        };
+        let doc = document(&validate(&report, Options::default()));
+        assert_eq!(doc["manifest_hash"], Value::Null);
+        assert_eq!(doc["checks"], json!([]));
+        assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 0}));
+    }
+
+    #[test]
+    fn quiet_prints_nothing_for_warnings_only() {
+        let report = report_of(vec![finding(RuleId::LatestImageTag, "m", "f", vec![])]);
+        assert_eq!(report.exit(), crate::exit_code::Exit::Success);
+        let quiet = Options {
+            verbosity: Verbosity::Quiet,
+            ..Options::default()
+        };
+        assert_eq!(validate(&report, quiet), Rendered::default());
+        let doc = document(&validate(&report, Options::default()));
+        assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 1}));
+        assert_eq!(doc["checks"][0]["severity"], "warning");
     }
 }

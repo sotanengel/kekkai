@@ -1,0 +1,23 @@
+$ kekkai validate
+exit: 1
+--- stdout ---
+--- stderr ---
+宣言: harness.yaml (sha256:df7a1c672626...)
+
+検査エラー:
+  [HARNESS-E011] toolがシェル経由で実行されます
+    場所: tools[mail-reader].command (harness.yaml:25:5)
+    理由: tool mail-reader の command が文字列 "mail-mcp --all" です。文字列のコマンドはシェル経由で解釈され、引数の注入やコマンドの連結を許します。
+    修正: command: ["mail-mcp", "--all"] のように、プログラムと引数を配列で書いてください。
+
+  [HARNESS-E008] コストまたは時間の上限が設定されていません
+    場所: limits (harness.yaml)
+    理由: limits がありません。コストと時間の上限がないと、暴走したエージェントを止められません。
+    修正: 次を追加してください:
+          limits:
+            cost:
+              per_task_usd: 2.00
+            time:
+              per_task: 30m
+
+validate失敗: エラー 2、警告 0。

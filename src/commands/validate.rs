@@ -9,16 +9,32 @@ use std::path::{Path, PathBuf};
 use crate::diagnostic::{Diagnostic, RuleId, Severity};
 use crate::exit_code::Exit;
 use crate::load::{self, LoadError};
+use crate::manifest::ParsedManifest;
 use crate::manifest::error::{Location, SchemaError};
+use crate::manifest::hash::ManifestHash;
+use crate::manifest::path::FieldPath;
 use crate::{discover, manifest, rules};
 
-/// A rule finding with its position in the manifest, when known.
+/// A field a finding points at, ready for output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The canonical indexed path, as in JSON output and waivers.
+    pub path: FieldPath,
+    /// The path for people, with named elements shown by name.
+    pub label: String,
+    /// Where the field (or its nearest present ancestor) is.
+    pub location: Option<Location>,
+}
+
+/// A rule finding with the places it points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     /// The finding.
     pub diagnostic: Diagnostic,
-    /// Where the field (or its nearest present ancestor) is.
-    pub location: Option<Location>,
+    /// The field at fault.
+    pub place: Place,
+    /// The other fields the finding involves.
+    pub related: Vec<Place>,
 }
 
 /// What validation found.
@@ -42,6 +58,8 @@ pub enum Outcome {
 pub struct Report {
     /// The manifest file, when one was located.
     pub file: Option<PathBuf>,
+    /// The hash of the bytes read, when the file could be read.
+    pub hash: Option<ManifestHash>,
     /// What was found.
     pub outcome: Outcome,
 }
@@ -85,22 +103,53 @@ impl Report {
 #[must_use]
 pub fn validate_bytes(file: PathBuf, bytes: &[u8]) -> Report {
     let outcome = match manifest::parse_manifest_bytes(bytes) {
-        Ok(parsed) => Outcome::Checked {
-            findings: rules::check(&parsed.manifest)
+        Ok(parsed) => {
+            let mut findings: Vec<Finding> = rules::check(&parsed.manifest)
                 .into_iter()
-                .map(|diagnostic| Finding {
-                    location: parsed.source_map.locate(&diagnostic.path),
-                    diagnostic,
-                })
-                .collect(),
-            rules: rules::IMPLEMENTED,
-        },
+                .map(|diagnostic| finding(&parsed, diagnostic))
+                .collect();
+            // Manifest order; findings about absent sections go last. The
+            // sort is stable, so execution order breaks ties.
+            findings
+                .sort_by_key(|finding| (finding.place.location.is_none(), finding.place.location));
+            Outcome::Checked {
+                findings,
+                rules: rules::IMPLEMENTED,
+            }
+        }
         Err(err) => Outcome::Invalid(err),
     };
     Report {
         file: Some(file),
+        hash: Some(ManifestHash::of(bytes)),
         outcome,
     }
+}
+
+/// Resolves the places a diagnostic points at.
+fn finding(parsed: &ParsedManifest, diagnostic: Diagnostic) -> Finding {
+    let place = |path: &FieldPath| Place {
+        path: path.clone(),
+        label: path.to_named_string(|section, index| element_name(parsed, section, index)),
+        location: parsed.source_map.locate(path),
+    };
+    Finding {
+        place: place(&diagnostic.path),
+        related: diagnostic.related.iter().map(place).collect(),
+        diagnostic,
+    }
+}
+
+/// The name of element `index` of the top-level array `section`, for the
+/// arrays whose elements have names.
+fn element_name(parsed: &ParsedManifest, section: &str, index: usize) -> Option<String> {
+    let manifest = &parsed.manifest;
+    let name = match section {
+        "tools" => &manifest.tools.get(index)?.name,
+        "credentials" => &manifest.credentials.get(index)?.name,
+        _ => return None,
+    };
+    Some(name.to_string())
 }
 
 /// Locates, reads, and validates the manifest.
@@ -121,6 +170,7 @@ pub fn run(file: Option<&Path>, cwd: &io::Result<PathBuf>) -> Report {
         }
         Err(err) => Report {
             file: file.map(Path::to_path_buf),
+            hash: None,
             outcome: Outcome::Unloadable(err),
         },
     }
@@ -130,10 +180,13 @@ pub fn run(file: Option<&Path>, cwd: &io::Result<PathBuf>) -> Report {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Outcome, validate_bytes};
-    use crate::diagnostic::RuleId;
+    use super::{Outcome, Place, finding, validate_bytes};
+    use crate::diagnostic::{Diagnostic, RuleId};
     use crate::exit_code::Exit;
     use crate::manifest::error::{Location, SchemaErrorKind};
+    use crate::manifest::hash::ManifestHash;
+    use crate::manifest::parse_manifest;
+    use crate::manifest::path::FieldPath;
 
     const SAFE: &str = include_str!("../../tests/fixtures/safe.yaml");
     const BROKEN: &str = include_str!("../../tests/fixtures/broken.yaml");
@@ -169,7 +222,7 @@ mod tests {
         };
         let located: Vec<(RuleId, Option<Location>)> = findings
             .iter()
-            .map(|f| (f.diagnostic.rule, f.location))
+            .map(|f| (f.diagnostic.rule, f.place.location))
             .collect();
         assert_eq!(
             located,
@@ -182,6 +235,41 @@ mod tests {
                     })
                 ),
                 (RuleId::MissingLimit, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn findings_follow_manifest_order_across_stages() {
+        let text = SAFE
+            .replacen("  credential: anthropic-api-key", "  credential: ghost", 1)
+            .replacen(
+                r#"    command: ["doc-search-mcp", "--readonly"]"#,
+                r#"    command: "doc-search-mcp --readonly""#,
+                1,
+            )
+            .replacen(
+                "    credentials: [slack-bot-token]",
+                "    credentials: [ghost]",
+                1,
+            );
+        let report = validate_bytes(file(), text.as_bytes());
+        let Outcome::Checked { findings, .. } = &report.outcome else {
+            panic!("{:?}", report.outcome);
+        };
+        let found: Vec<(RuleId, String)> = findings
+            .iter()
+            .map(|f| (f.diagnostic.rule, f.diagnostic.path.to_string()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (RuleId::BrokenReference, "model.credential".to_owned()),
+                (RuleId::ShellCommand, "tools[0].command".to_owned()),
+                (
+                    RuleId::BrokenReference,
+                    "tools[1].credentials[0]".to_owned()
+                ),
             ]
         );
     }
@@ -202,5 +290,65 @@ mod tests {
         let report = validate_bytes(file(), b"\xff");
         assert_eq!(report.exit(), Exit::Usage);
         assert!(matches!(report.outcome, Outcome::Invalid(_)));
+    }
+
+    #[test]
+    fn the_report_carries_the_hash_of_the_bytes_read() {
+        for text in [SAFE, BROKEN, "apiVersion: harness/v2\n"] {
+            let report = validate_bytes(file(), text.as_bytes());
+            assert_eq!(report.hash, Some(ManifestHash::of(text.as_bytes())));
+        }
+        let report = validate_bytes(file(), b"\xff");
+        assert_eq!(report.hash, Some(ManifestHash::of(b"\xff")));
+    }
+
+    #[test]
+    fn places_name_tools_and_credentials_for_people() {
+        let report = validate_bytes(file(), BROKEN.as_bytes());
+        let Outcome::Checked { findings, .. } = &report.outcome else {
+            panic!("{:?}", report.outcome);
+        };
+        let labels: Vec<&str> = findings.iter().map(|f| f.place.label.as_str()).collect();
+        assert_eq!(labels, ["tools[mail-reader].command", "limits"]);
+        assert_eq!(findings[0].place.path.to_string(), "tools[0].command");
+    }
+
+    #[test]
+    fn related_fields_are_located_and_named() {
+        let parsed = parse_manifest(SAFE).unwrap();
+        let tools = FieldPath::root().field("tools");
+        let diagnostic = Diagnostic::new(
+            RuleId::UntrustedReaderWithExternalSender,
+            tools.index(0).field("input_trust"),
+            "m",
+            "f",
+        )
+        .with_related([
+            tools.index(1),
+            FieldPath::root().field("credentials").index(1),
+        ]);
+        let found = finding(&parsed, diagnostic);
+        assert_eq!(found.place.label, "tools[doc-search].input_trust");
+        assert_eq!(
+            found.related,
+            [
+                Place {
+                    path: tools.index(1),
+                    label: "tools[slack-draft]".to_owned(),
+                    location: Some(Location {
+                        line: 48,
+                        column: 5
+                    }),
+                },
+                Place {
+                    path: FieldPath::root().field("credentials").index(1),
+                    label: "credentials[slack-bot-token]".to_owned(),
+                    location: Some(Location {
+                        line: 66,
+                        column: 5
+                    }),
+                },
+            ]
+        );
     }
 }
