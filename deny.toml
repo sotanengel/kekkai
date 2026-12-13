@@ -1,0 +1,37 @@
+# cargo-deny configuration. Run `cargo deny check` (pre-push hook and CI).
+# Reference: https://embarkstudios.github.io/cargo-deny/checks/cfg.html
+
+[graph]
+all-features = true
+
+[advisories]
+# Vulnerability and unsoundness advisories are always errors.
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
+[licenses]
+# Only the licenses that the current dependency graph actually uses.
+# Add a license here only after reviewing the crate that needs it.
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.93
+exceptions = []
+
+[licenses.private]
+# kekkai itself is `publish = false` and has no license field yet.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
