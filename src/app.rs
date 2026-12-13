@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use clap::Parser as _;
 
@@ -9,14 +10,29 @@ use crate::cli::{self, Cli, Command};
 use crate::exit_code::Exit;
 use crate::names;
 
+/// What a run needs from the process environment, passed in so that tests
+/// never change the real working directory or environment variables.
+#[derive(Debug)]
+pub struct Context {
+    /// The working directory, or why it is unknown.
+    pub cwd: io::Result<PathBuf>,
+    /// The value of `NO_COLOR`, if set.
+    pub no_color_env: Option<OsString>,
+    /// Whether stdout is a terminal.
+    pub stdout_is_terminal: bool,
+    /// Whether stderr is a terminal.
+    pub stderr_is_terminal: bool,
+}
+
 /// Parses `args` (including the program name) and runs the command.
 ///
 /// Everything the command prints goes to `stdout` or `stderr`.
-pub fn run<I, T>(args: I, stdout: &mut dyn Write, stderr: &mut dyn Write) -> Exit
+pub fn run<I, T>(args: I, context: &Context, stdout: &mut dyn Write, stderr: &mut dyn Write) -> Exit
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    let _ = context;
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(err) => return report_parse_outcome(&err, stdout, stderr),
