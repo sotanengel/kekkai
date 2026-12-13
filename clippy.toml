@@ -1,0 +1,5 @@
+# Tests may abort on failed setup; the deny lints in Cargo.toml are for the
+# shipped binary.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
