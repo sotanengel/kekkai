@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use super::interpolation::Text;
+use super::interpolation::{Piece, Text};
 
 /// Why a value has the wrong form, in Japanese.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,8 +44,41 @@ impl Name {
     ///
     /// Returns why `text` is not a valid name.
     pub fn parse(text: &str) -> Result<Self, Invalid> {
-        let _ = text;
-        Err(Invalid::new("", ""))
+        let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        let edge =
+            |c: Option<char>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        let valid = !text.is_empty()
+            && text.len() <= NAME_MAX_LEN
+            && text.chars().all(allowed)
+            && edge(text.chars().next())
+            && edge(text.chars().last());
+        if valid {
+            return Ok(Self(text.to_owned()));
+        }
+        let suggestion: String = text
+            .trim()
+            .chars()
+            .map(|c| match c {
+                '_' | ' ' | '.' => '-',
+                c => c.to_ascii_lowercase(),
+            })
+            .filter(|c| allowed(*c))
+            .collect::<String>()
+            .trim_matches('-')
+            .chars()
+            .take(NAME_MAX_LEN)
+            .collect();
+        let fix = if suggestion.is_empty() {
+            "doc-search のように、英小文字・数字・ハイフンで書いてください。".to_owned()
+        } else {
+            format!("\"{suggestion}\" のように、英小文字・数字・ハイフンで書いてください。")
+        };
+        Err(Invalid::new(
+            format!(
+                "名前 \"{text}\" は使えません。名前は英小文字・数字・ハイフンの1〜{NAME_MAX_LEN}文字で、先頭と末尾は英小文字か数字です。"
+            ),
+            fix,
+        ))
     }
 
     /// The name.
@@ -75,8 +108,32 @@ impl Duration {
     ///
     /// Returns why `text` is not a duration.
     pub fn parse(text: &str) -> Result<Self, Invalid> {
-        let _ = text;
-        Err(Invalid::new("", ""))
+        let invalid = || {
+            Invalid::new(
+                format!(
+                    "\"{text}\" は時間の形式ではありません。時間は整数と単位（s、m、h、d）を続けて書きます。"
+                ),
+                "30m や 24h のように書いてください。",
+            )
+        };
+        let (number, unit) = split_number(text).ok_or_else(invalid)?;
+        let scale = match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3600,
+            "d" => 86_400,
+            _ => return Err(invalid()),
+        };
+        number
+            .checked_mul(scale)
+            .filter(|seconds| *seconds <= MAX_DURATION_SECONDS)
+            .map(Self::from_seconds)
+            .ok_or_else(|| {
+                Invalid::new(
+                    format!("時間 \"{text}\" が大きすぎます。"),
+                    "1タスクや承認待ちの上限として現実的な長さ（30m、24h など）を書いてください。",
+                )
+            })
     }
 
     /// Creates a duration of `seconds` seconds.
@@ -95,9 +152,27 @@ impl Duration {
 impl fmt::Display for Duration {
     /// Writes the largest unit that divides the length exactly.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = f;
-        Ok(())
+        let seconds = self.seconds;
+        for (unit, scale) in [("d", 86_400), ("h", 3600), ("m", 60)] {
+            if seconds != 0 && seconds.is_multiple_of(scale) {
+                return write!(f, "{}{unit}", seconds / scale);
+            }
+        }
+        write!(f, "{seconds}s")
     }
+}
+
+/// The longest duration accepted: 100 years. Larger values are typos.
+const MAX_DURATION_SECONDS: u64 = 100 * 366 * 86_400;
+
+/// Splits `123unit` into the number and the unit. The number has no sign.
+fn split_number(text: &str) -> Option<(u64, &str)> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let (number, unit) = text.split_at(digits);
+    Some((number.parse().ok()?, unit))
 }
 
 /// A size in bytes written with a binary unit: `Ki`, `Mi`, `Gi`, or `Ti`.
@@ -113,8 +188,45 @@ impl ByteSize {
     ///
     /// Returns why `text` is not a size.
     pub fn parse(text: &str) -> Result<Self, Invalid> {
-        let _ = text;
-        Err(Invalid::new("", ""))
+        let invalid = |fix: String| {
+            Invalid::new(
+                format!(
+                    "\"{text}\" はサイズの形式ではありません。サイズは正の整数と単位（Ki、Mi、Gi、Ti）を続けて書きます。"
+                ),
+                fix,
+            )
+        };
+        let default_fix = || "2Gi や 512Mi のように書いてください。".to_owned();
+        let (number, unit) = split_number(text).ok_or_else(|| invalid(default_fix()))?;
+        let shift = match unit {
+            "Ki" => 10,
+            "Mi" => 20,
+            "Gi" => 30,
+            "Ti" => 40,
+            "K" | "k" | "M" | "m" | "G" | "g" | "T" | "t" | "KB" | "MB" | "GB" | "TB" | "kb"
+            | "mb" | "gb" | "tb" => {
+                let binary = unit[..1].to_ascii_uppercase();
+                return Err(invalid(format!(
+                    "{number}{binary}i のように2進接頭辞で書いてください（10進か2進かの曖昧さを避けるため）。"
+                )));
+            }
+            _ => return Err(invalid(default_fix())),
+        };
+        if number == 0 {
+            return Err(Invalid::new(
+                format!("サイズ \"{text}\" が0です。"),
+                "2Gi や 512Mi のように正の値を書いてください。",
+            ));
+        }
+        number
+            .checked_mul(1 << shift)
+            .map(Self::from_bytes)
+            .ok_or_else(|| {
+                Invalid::new(
+                    format!("サイズ \"{text}\" が大きすぎます。"),
+                    "2Gi や 512Mi のように現実的な値を書いてください。",
+                )
+            })
     }
 
     /// Creates a size of `bytes` bytes.
@@ -133,8 +245,14 @@ impl ByteSize {
 impl fmt::Display for ByteSize {
     /// Writes the largest binary unit that divides the size exactly.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = f;
-        Ok(())
+        let bytes = self.bytes;
+        for (unit, shift) in [("Ti", 40), ("Gi", 30), ("Mi", 20), ("Ki", 10)] {
+            let scale = 1_u64 << shift;
+            if bytes != 0 && bytes.is_multiple_of(scale) {
+                return write!(f, "{}{unit}", bytes / scale);
+            }
+        }
+        write!(f, "{bytes}")
     }
 }
 
@@ -151,8 +269,40 @@ impl Cpus {
     ///
     /// Returns why `text` is not a positive quota.
     pub fn parse(text: &str) -> Result<Self, Invalid> {
-        let _ = text;
-        Err(Invalid::new("", ""))
+        let invalid = || {
+            Invalid::new(
+                format!(
+                    "\"{text}\" はCPU数の形式ではありません。CPU数は正の10進数（小数点以下3桁まで）で書きます。"
+                ),
+                "\"1\" や \"0.5\" のように書いてください。",
+            )
+        };
+        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+        let is_digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+        if whole.is_empty()
+            || !is_digits(whole)
+            || !is_digits(fraction)
+            || fraction.len() > 3
+            || (text.contains('.') && fraction.is_empty())
+        {
+            return Err(invalid());
+        }
+        let whole: u64 = whole.parse().map_err(|_| invalid())?;
+        let mut fraction_millis = 0;
+        for (digit, scale) in fraction.bytes().zip([100, 10, 1]) {
+            fraction_millis += u64::from(digit - b'0') * scale;
+        }
+        let millis = whole
+            .checked_mul(1000)
+            .and_then(|m| m.checked_add(fraction_millis))
+            .ok_or_else(invalid)?;
+        if millis == 0 {
+            return Err(Invalid::new(
+                format!("CPU数 \"{text}\" が0です。"),
+                "\"1\" や \"0.5\" のように正の値を書いてください。",
+            ));
+        }
+        Ok(Self::from_millis(millis))
     }
 
     /// Creates a quota of `millis` thousandths of a CPU.
@@ -170,8 +320,13 @@ impl Cpus {
 
 impl fmt::Display for Cpus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = f;
-        Ok(())
+        let whole = self.millis / 1000;
+        let fraction = self.millis % 1000;
+        if fraction == 0 {
+            return write!(f, "{whole}");
+        }
+        let fraction = format!("{fraction:03}");
+        write!(f, "{whole}.{}", fraction.trim_end_matches('0'))
     }
 }
 
@@ -189,8 +344,16 @@ impl Port {
     ///
     /// Returns why `number` is out of range.
     pub fn from_number(number: i64) -> Result<Self, Invalid> {
-        let _ = number;
-        Err(Invalid::new("", ""))
+        u16::try_from(number)
+            .ok()
+            .filter(|port| *port != 0)
+            .map(Self)
+            .ok_or_else(|| {
+                Invalid::new(
+                    format!("ポート番号 {number} は範囲外です。ポート番号は1〜65535です。"),
+                    "443 のように1〜65535の整数を書いてください。",
+                )
+            })
     }
 
     /// The port number.
@@ -218,8 +381,14 @@ impl Usd {
     ///
     /// Returns why `amount` is not usable.
     pub fn new(amount: f64) -> Result<Self, Invalid> {
-        let _ = amount;
-        Err(Invalid::new("", ""))
+        if amount.is_finite() {
+            Ok(Self(amount))
+        } else {
+            Err(Invalid::new(
+                format!("金額 {amount} は有限の数値ではありません。"),
+                "2.00 のように米ドルの金額を数値で書いてください。",
+            ))
+        }
     }
 
     /// The amount.
@@ -244,8 +413,41 @@ impl Date {
     ///
     /// Returns why `text` is not a valid date.
     pub fn parse(text: &str) -> Result<Self, Invalid> {
-        let _ = text;
-        Err(Invalid::new("", ""))
+        let invalid = || {
+            Invalid::new(
+                format!(
+                    "\"{text}\" は日付の形式ではないか、存在しない日付です。日付は YYYY-MM-DD で書きます。"
+                ),
+                "2027-03-31 のように書いてください。",
+            )
+        };
+        let bytes = text.as_bytes();
+        let shape_ok = bytes.len() == 10
+            && bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && bytes
+                .iter()
+                .enumerate()
+                .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit());
+        if !shape_ok {
+            return Err(invalid());
+        }
+        let year: u16 = text[..4].parse().map_err(|_| invalid())?;
+        let month: u8 = text[5..7].parse().map_err(|_| invalid())?;
+        let day: u8 = text[8..].parse().map_err(|_| invalid())?;
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days_in_month = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if leap => 29,
+            2 => 28,
+            _ => return Err(invalid()),
+        };
+        if day == 0 || day > days_in_month {
+            return Err(invalid());
+        }
+        Ok(Self { year, month, day })
     }
 
     /// The year.
@@ -285,8 +487,32 @@ impl Host {
     ///
     /// Returns why `text` is not a host name.
     pub fn parse(text: Text) -> Result<Self, Invalid> {
-        drop(Self(text));
-        Err(Invalid::new("", ""))
+        let shape = shape(&text, 'x');
+        let valid = !shape.is_empty()
+            && shape
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '*'));
+        if valid {
+            return Ok(Self(text));
+        }
+        let raw = text.as_str();
+        let without_scheme = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+        let bare = without_scheme
+            .split(['/', ':', '?', '#'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let fix = if bare.is_empty() || bare == raw {
+            "api.anthropic.com のように、ホスト名だけを書いてください。".to_owned()
+        } else {
+            format!("host: {bare} のようにホスト名だけを書いてください。ポートは port に書きます。")
+        };
+        Err(Invalid::new(
+            format!(
+                "\"{raw}\" はホスト名ではありません。スキーム（https://）、ポート、パス、空白は書けません。"
+            ),
+            fix,
+        ))
     }
 
     /// The host as written.
@@ -307,8 +533,28 @@ impl Url {
     ///
     /// Returns why `text` is not a usable URL.
     pub fn parse(text: Text) -> Result<Self, Invalid> {
-        drop(Self(text));
-        Err(Invalid::new("", ""))
+        let literal_head = match text.pieces().first() {
+            Some(Piece::Literal(head)) => head.as_str(),
+            _ => "",
+        };
+        let after_scheme = ["https://", "http://"]
+            .iter()
+            .find_map(|scheme| literal_head.strip_prefix(scheme).map(|_| scheme.len()));
+        let valid = after_scheme.is_some_and(|start| {
+            let shape = shape(&text, 'x');
+            let rest = &shape[start..];
+            !rest.is_empty() && !rest.starts_with('/') && !rest.chars().any(char::is_whitespace)
+        });
+        if valid {
+            return Ok(Self(text));
+        }
+        Err(Invalid::new(
+            format!(
+                "\"{}\" は使える URL ではありません。URL は https:// か http:// で始め、続けてホスト名を書きます（スキームは補間できません）。",
+                text.as_str()
+            ),
+            "https://api.example.com/v1 のように書いてください。",
+        ))
     }
 
     /// The URL as written.
@@ -330,8 +576,25 @@ impl Image {
     ///
     /// Returns why `text` is not an image reference with a tag.
     pub fn parse(text: Text) -> Result<Self, Invalid> {
-        drop(Self(text));
-        Err(Invalid::new("", ""))
+        let shape = shape(&text, 'x');
+        let last = shape.rsplit('/').next().unwrap_or_default();
+        let has_reference = match last.split_once('@') {
+            Some((name, digest)) => !name.is_empty() && !digest.is_empty(),
+            None => last
+                .split_once(':')
+                .is_some_and(|(name, tag)| !name.is_empty() && !tag.is_empty()),
+        };
+        let valid = has_reference && !shape.chars().any(char::is_whitespace);
+        if valid {
+            return Ok(Self(text));
+        }
+        Err(Invalid::new(
+            format!(
+                "イメージ \"{}\" にタグかダイジェストが見当たりません。イメージはタグ（:1.4.0）かダイジェスト（@sha256:...）が必須で、${{env:...}} の外に書く必要があります。",
+                text.as_str()
+            ),
+            "ghcr.io/example/agent-runtime:1.4.0 のようにタグを付けてください。",
+        ))
     }
 
     /// The reference as written.
@@ -339,6 +602,18 @@ impl Image {
     pub fn text(&self) -> &Text {
         &self.0
     }
+}
+
+/// The text with each `${env:NAME}` replaced by `stand_in`, for checking
+/// the parts that are written literally.
+fn shape(text: &Text, stand_in: char) -> String {
+    text.pieces()
+        .iter()
+        .map(|piece| match piece {
+            Piece::Literal(literal) => literal.clone(),
+            Piece::Env(_) => stand_in.to_string(),
+        })
+        .collect()
 }
 
 #[cfg(test)]

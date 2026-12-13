@@ -19,8 +19,18 @@ impl EnvVarName {
     ///
     /// Returns the reason when `name` is not a valid variable name.
     pub fn parse(name: &str) -> Result<Self, String> {
-        let _ = name;
-        Err(String::new())
+        let mut chars = name.chars();
+        let valid = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if valid {
+            Ok(Self(name.to_owned()))
+        } else {
+            Err(format!(
+                "環境変数名 \"{name}\" が不正です。英字か _ で始まり、英数字と _ だけを使えます。"
+            ))
+        }
     }
 
     /// The name.
@@ -72,12 +82,23 @@ pub enum ResolveError {
 
 impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = f;
-        Ok(())
+        match self {
+            Self::Unset(name) => write!(
+                f,
+                "環境変数 {name} が設定されていません（宣言の ${{env:{name}}} で参照しています）。"
+            ),
+            Self::NotUnicode(name) => write!(
+                f,
+                "環境変数 {name} の値が UTF-8 の文字列ではありません（宣言の ${{env:{name}}} で参照しています）。"
+            ),
+        }
     }
 }
 
 impl std::error::Error for ResolveError {}
+
+const OPEN: &str = "${";
+const ENV_PREFIX: &str = "env:";
 
 impl Text {
     /// Checks the `${...}` parts of `raw`.
@@ -86,10 +107,48 @@ impl Text {
     ///
     /// Returns the first `${...}` that is not a valid `${env:NAME}`.
     pub fn parse(raw: &str) -> Result<Self, InterpolationError> {
-        let _ = raw;
-        Err(InterpolationError {
-            offset: 0,
-            reason: String::new(),
+        let mut pieces = Vec::new();
+        let mut rest = raw;
+        let mut offset = 0;
+        while let Some(start) = rest.find(OPEN) {
+            if start > 0 {
+                pieces.push(Piece::Literal(rest[..start].to_owned()));
+            }
+            let at = offset + start;
+            let after_open = &rest[start + OPEN.len()..];
+            let Some(close) = after_open.find('}') else {
+                return Err(InterpolationError {
+                    offset: at,
+                    reason: format!(
+                        "\"{}\" の {}文字目から始まる ${{ が }} で閉じられていません。補間は ${{env:NAME}} の形だけ使えます。",
+                        raw,
+                        raw[..at].chars().count() + 1
+                    ),
+                });
+            };
+            let inner = &after_open[..close];
+            let placeholder = &rest[start..=start + OPEN.len() + close];
+            let name = inner.strip_prefix(ENV_PREFIX).ok_or_else(|| InterpolationError {
+                offset: at,
+                reason: format!(
+                    "{placeholder} は使えません。補間は環境変数の参照 ${{env:NAME}} だけ使えます。"
+                ),
+            })?;
+            let name = EnvVarName::parse(name).map_err(|reason| InterpolationError {
+                offset: at,
+                reason: format!("{placeholder} の{reason}"),
+            })?;
+            pieces.push(Piece::Env(name));
+            let consumed = start + placeholder.len();
+            offset += consumed;
+            rest = &rest[consumed..];
+        }
+        if !rest.is_empty() || pieces.is_empty() {
+            pieces.push(Piece::Literal(rest.to_owned()));
+        }
+        Ok(Self {
+            raw: raw.to_owned(),
+            pieces,
         })
     }
 
@@ -108,7 +167,9 @@ impl Text {
     /// Whether the text refers to any environment variable.
     #[must_use]
     pub fn has_interpolation(&self) -> bool {
-        false
+        self.pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Env(_)))
     }
 
     /// Replaces every `${env:NAME}` with the variable's value.
@@ -124,8 +185,21 @@ impl Text {
     where
         F: Fn(&str) -> Option<OsString>,
     {
-        let _ = lookup;
-        Ok(String::new())
+        let mut value = String::with_capacity(self.raw.len());
+        for piece in &self.pieces {
+            match piece {
+                Piece::Literal(text) => value.push_str(text),
+                Piece::Env(name) => {
+                    let found =
+                        lookup(name.as_str()).ok_or_else(|| ResolveError::Unset(name.clone()))?;
+                    let found = found
+                        .into_string()
+                        .map_err(|_| ResolveError::NotUnicode(name.clone()))?;
+                    value.push_str(&found);
+                }
+            }
+        }
+        Ok(value)
     }
 }
 
@@ -141,8 +215,15 @@ impl fmt::Display for Text {
 ///
 /// Returns the position of the first `${`.
 pub fn require_literal(raw: &str) -> Result<(), InterpolationError> {
-    let _ = raw;
-    Ok(())
+    match raw.find(OPEN) {
+        None => Ok(()),
+        Some(offset) => Err(InterpolationError {
+            offset,
+            reason: format!(
+                "\"{raw}\" に ${{...}} が含まれています。この項目は静的に検査するため、環境変数の補間を使えません。"
+            ),
+        }),
+    }
 }
 
 #[cfg(test)]
