@@ -61,6 +61,11 @@ exit: 1
     理由: workspace が read-write で、untrusted な tool があります。汚染されたファイルが残る経路があります。
     修正: workspace を read-only にするか、untrusted tool を分離してください。
 
+  [HARNESS-W009] credentialが未使用または不適切に使用されています
+    場所: tools[mail-reader].credentials (harness.yaml:27:5)
+    理由: tool mail-reader は network:none ですが、外部APIのcredential "gmail-token" を持っています。
+    修正: permissions.network を egress-declared にするか、credentialを削除してください。
+
   [HARNESS-W001] credentialを環境変数で注入しています
     場所: credentials[openai-key].inject (harness.yaml:40:5)
     理由: credential openai-key の inject が env です。プロセス環境から読めます。
@@ -73,4 +78,4 @@ exit: 1
             ref: ./boundary.yaml
           を追加し、組織の上限ファイルを用意してください。
 
-validate失敗: エラー 8、警告 4。
+validate失敗: エラー 8、警告 5。

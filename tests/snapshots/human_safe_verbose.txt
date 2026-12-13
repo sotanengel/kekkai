@@ -18,6 +18,8 @@ exit: 0
   合格  [HARNESS-E012] 検査内容: 承認なしで実行できる不可逆な作用が追加されます
   合格  [HARNESS-E013] 検査内容: 宣言がboundaryを超えています
   合格  [HARNESS-E014] 検査内容: 期限切れのwaiverがあります
+  合格  [HARNESS-E015] 検査内容: modelのcredentialがtoolに渡されています
+  合格  [HARNESS-E016] 検査内容: egressがプライベート/ループバック/メタデータIPを参照しています
   合格  [HARNESS-W001] 検査内容: credentialを環境変数で注入しています
   合格  [HARNESS-W002] 検査内容: long-livedなcredentialがあります
   合格  [HARNESS-W003] 検査内容: イメージのタグがlatestです
@@ -26,6 +28,8 @@ exit: 0
   合格  [HARNESS-W006] 検査内容: コスト上限が極端に大きい値です
   合格  [HARNESS-W007] 検査内容: vault-refを解決できません
   合格  [HARNESS-W008] 検査内容: boundaryが設定されていません
+  合格  [HARNESS-W009] 検査内容: credentialが未使用または不適切に使用されています
+  合格  [HARNESS-W010] 検査内容: DNS解決がopenです
 
 validate成功: エラー 0、警告 0。
 --- stderr ---

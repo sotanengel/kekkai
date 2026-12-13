@@ -491,7 +491,7 @@ mod tests {
         let doc = document(&render(BROKEN, Options::default()));
         assert_eq!(doc["status"], "fail");
         assert_eq!(doc["summary"]["errors"], 8);
-        assert_eq!(doc["summary"]["warnings"], 4);
+        assert_eq!(doc["summary"]["warnings"], 5);
         let checks = doc["checks"].as_array().unwrap();
         let shell = checks
             .iter()
