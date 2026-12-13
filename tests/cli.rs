@@ -1,7 +1,11 @@
 //! End-to-end tests that run the real `kekkai` binary.
 //!
 //! Exit codes follow the design document (section 2.4):
-//! `0` = success, `2` = usage error.
+//! `0` = success, `1` = failure, `2` = usage error.
+
+// Test code may abort on setup failures; the deny lints in Cargo.toml target
+// the shipped binary.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use assert_cmd::Command;
 use assert_cmd::assert::Assert;
@@ -10,6 +14,7 @@ use assert_cmd::cargo::cargo_bin_cmd;
 /// What `kekkai version` and `kekkai --version` must print.
 const VERSION_LINE: &str = concat!("kekkai ", env!("CARGO_PKG_VERSION"), "\n");
 
+const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
 fn kekkai() -> Command {
@@ -106,4 +111,39 @@ fn unexpected_argument_to_version_is_usage_error() {
 
     let stderr = stderr_of(&assert);
     assert!(stderr.contains("extra"), "stderr was: {stderr}");
+}
+
+/// Writing to a pipe whose reader is gone must be reported, not panic.
+#[cfg(unix)]
+#[test]
+fn closed_stdout_is_reported_as_failure_without_panic() {
+    use std::process::Stdio;
+
+    for args in [&["version"][..], &["--version"], &["--help"]] {
+        let (reader, writer) = std::io::pipe().expect("failed to create a pipe");
+        drop(reader);
+
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_kekkai"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("failed to run kekkai");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(EXIT_FAILURE),
+            "args: {args:?}, stderr was: {stderr}"
+        );
+        assert!(
+            stderr.contains("failed to write to stdout"),
+            "args: {args:?}, stderr was: {stderr}"
+        );
+        assert!(
+            !stderr.contains("panicked"),
+            "args: {args:?}, stderr was: {stderr}"
+        );
+    }
 }
