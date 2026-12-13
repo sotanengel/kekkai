@@ -137,10 +137,12 @@ struct VersionDocument {
 #[must_use]
 pub fn validate(report: &Report, options: Options) -> Rendered {
     let (status, rules, findings): (Status, &[RuleId], &[Finding]) = match &report.outcome {
-        Outcome::Checked { findings, rules } if report.errors() > 0 => {
-            (Status::Fail, rules, findings)
-        }
-        Outcome::Checked { findings, rules } => (Status::Pass, rules, findings),
+        Outcome::Checked {
+            findings, rules, ..
+        } if report.errors() > 0 => (Status::Fail, rules, findings),
+        Outcome::Checked {
+            findings, rules, ..
+        } => (Status::Pass, rules, findings),
         Outcome::Invalid(_) => (Status::Invalid, &[], &[]),
         Outcome::Unloadable(_) => (Status::Error, &[], &[]),
     };
@@ -465,9 +467,21 @@ mod tests {
         assert_eq!(doc["status"], "pass");
         assert_eq!(doc["checks"], json!([]));
         assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 0}));
-        assert_eq!(
-            doc["rules"],
-            json!(["HARNESS-E008", "HARNESS-E009", "HARNESS-E011"])
+        assert!(
+            doc["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r == "HARNESS-E002"),
+            "{doc}"
+        );
+        assert!(
+            doc["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r == "HARNESS-W008"),
+            "{doc}"
         );
         assert!(doc.get("error").is_none(), "{doc}");
     }
@@ -476,24 +490,30 @@ mod tests {
     fn a_manifest_with_findings() {
         let doc = document(&render(BROKEN, Options::default()));
         assert_eq!(doc["status"], "fail");
-        assert_eq!(doc["summary"], json!({"errors": 2, "warnings": 0}));
+        assert_eq!(doc["summary"]["errors"], 8);
+        assert_eq!(doc["summary"]["warnings"], 4);
         let checks = doc["checks"].as_array().unwrap();
-        assert_eq!(checks.len(), 2);
-        assert_eq!(checks[0]["rule"], "HARNESS-E011");
-        assert_eq!(checks[0]["severity"], "error");
-        assert_eq!(checks[0]["path"], "tools[0].command");
-        assert_eq!(checks[0]["location"], json!({"line": 25, "column": 5}));
+        let shell = checks
+            .iter()
+            .find(|c| c["rule"] == "HARNESS-E011")
+            .expect("E011");
+        assert_eq!(shell["severity"], "error");
+        assert_eq!(shell["path"], "tools[0].command");
+        assert_eq!(shell["location"], json!({"line": 25, "column": 5}));
         assert!(
-            checks[0]["message"]
+            shell["message"]
                 .as_str()
                 .unwrap()
                 .contains("mail-mcp --all")
         );
-        assert!(!checks[0]["fix"].as_str().unwrap().is_empty());
-        assert_eq!(checks[1]["rule"], "HARNESS-E008");
-        assert_eq!(checks[1]["path"], "limits");
-        assert_eq!(checks[1]["location"], Value::Null);
-        assert!(checks[1]["fix"].as_str().unwrap().contains('\n'));
+        assert!(!shell["fix"].as_str().unwrap().is_empty());
+        let limits = checks
+            .iter()
+            .find(|c| c["rule"] == "HARNESS-E008")
+            .expect("E008");
+        assert_eq!(limits["path"], "limits");
+        assert_eq!(limits["location"], Value::Null);
+        assert!(limits["fix"].as_str().unwrap().contains('\n'));
     }
 
     #[test]
@@ -586,6 +606,7 @@ mod tests {
             hash: Some(ManifestHash::of(b"abc")),
             outcome: Outcome::Checked {
                 findings,
+                waived: Vec::new(),
                 rules: &[RuleId::MissingLimit],
             },
         }
@@ -612,7 +633,7 @@ mod tests {
             for field in ["rule", "severity", "path", "message", "fix"] {
                 assert!(check[field].is_string(), "{field}: {check}");
             }
-            assert_eq!(check["related"], json!([]), "{check}");
+            assert!(check["related"].is_array(), "{check}");
         }
         assert_eq!(
             doc["manifest_hash"],
@@ -713,8 +734,14 @@ mod tests {
             r#"command: "mail \"mcp\" \\ \t 日本語""#,
         );
         let doc = document(&render(&text, Options::default()));
+        let shell = doc["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["rule"] == "HARNESS-E011")
+            .expect("E011");
         assert!(
-            doc["checks"][0]["message"]
+            shell["message"]
                 .as_str()
                 .unwrap()
                 .contains("mail \"mcp\" \\ \t 日本語"),

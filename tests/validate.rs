@@ -615,8 +615,21 @@ fn json_findings_carry_rule_path_and_location() {
         .iter()
         .map(|check| check["rule"].as_str().unwrap())
         .collect();
-    assert_eq!(rules, ["HARNESS-E011", "HARNESS-E008"]);
-    assert_eq!(doc["checks"][0]["path"], "tools[0].command");
+    assert!(rules.contains(&"HARNESS-E011"), "{rules:?}");
+    assert!(rules.contains(&"HARNESS-E008"), "{rules:?}");
+    assert!(rules.contains(&"HARNESS-E002"), "{rules:?}");
+    assert!(rules.contains(&"HARNESS-W008"), "{rules:?}");
+    let shell = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["rule"] == "HARNESS-E011")
+        .expect("E011");
+    assert_eq!(shell["path"], "tools[0].command");
+    assert_eq!(
+        shell["location"],
+        serde_json::json!({"line": 25, "column": 5})
+    );
 }
 
 #[test]

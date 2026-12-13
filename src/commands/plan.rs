@@ -13,13 +13,16 @@ use serde::Serialize;
 
 use crate::backend::{self, Actual, Backend};
 use crate::capability::{Capability, CapabilityDiff, CapabilitySet, enumerate};
-use crate::commands::validate::{self, Finding, Outcome as ValidateOutcome};
+use crate::commands::validate::{Finding, Place};
+use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Severity;
 use crate::exit_code::Exit;
 use crate::load::{self, LoadError};
+use crate::manifest::ParsedManifest;
 use crate::manifest::error::SchemaError;
 use crate::manifest::hash::ManifestHash;
 use crate::manifest::model::{Draft, Manifest};
+use crate::manifest::path::FieldPath;
 use crate::names;
 use crate::state::{self, State, StateError};
 use crate::{discover, manifest};
@@ -247,21 +250,14 @@ pub fn run_with_backend(
     let current_version = state.as_ref().map(|s| s.current_version);
     let next_version = current_version.unwrap_or(0).saturating_add(1);
 
-    let (findings, rules) = match validate::validate_bytes(shown.clone(), &bytes).outcome {
-        ValidateOutcome::Checked { findings, rules } => (findings, rules),
-        ValidateOutcome::Invalid(err) => {
-            return invalid(options, shown, hash, manifest_dir, err);
-        }
-        ValidateOutcome::Unloadable(err) => {
-            return Report {
-                file: Some(shown),
-                hash: Some(hash),
-                manifest_dir: Some(manifest_dir),
-                outcome: Outcome::Unloadable(err),
-                detailed_exitcode: options.detailed_exitcode,
-            };
-        }
-    };
+    let today = crate::rules::today_utc();
+    let checked = crate::rules::check_plan(&parsed.manifest, &capability_diff, today);
+    let findings: Vec<Finding> = checked
+        .findings
+        .into_iter()
+        .map(|diagnostic| locate_finding(&parsed, diagnostic))
+        .collect();
+    let rules = checked.rules;
 
     let changes = classify_changes(&parsed.manifest, &capability_diff, state.is_some());
     let boundary_check = BoundaryCheck {
@@ -391,6 +387,27 @@ fn caps_to_strings(caps: &[Capability]) -> Vec<String> {
         .map(Capability::as_str)
         .map(str::to_owned)
         .collect()
+}
+
+fn locate_finding(parsed: &ParsedManifest, diagnostic: Diagnostic) -> Finding {
+    let place = |path: &FieldPath| Place {
+        path: path.clone(),
+        label: path.to_named_string(|section, index| match section {
+            "tools" => parsed.manifest.tools.get(index).map(|t| t.name.to_string()),
+            "credentials" => parsed
+                .manifest
+                .credentials
+                .get(index)
+                .map(|c| c.name.to_string()),
+            _ => None,
+        }),
+        location: parsed.source_map.locate(path),
+    };
+    Finding {
+        place: place(&diagnostic.path),
+        related: diagnostic.related.iter().map(place).collect(),
+        diagnostic,
+    }
 }
 
 fn classify_changes(

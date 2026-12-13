@@ -4,13 +4,29 @@ exit: 0
 宣言: harness.yaml (sha256:7ef3ec8a17e2...)
 
 検査したルール:
+  合格  [HARNESS-E001] 検査内容: toolの権限がruntimeの宣言を超えています
+  合格  [HARNESS-E002] 検査内容: irreversibleなtoolに承認ゲートがありません
+  合格  [HARNESS-E003] 検査内容: credentialのスコープが広すぎます
+  合格  [HARNESS-E004] 検査内容: egressに宣言されていない接続先があります
+  合格  [HARNESS-E005] 検査内容: egressのホストがワイルドカードです
+  合格  [HARNESS-E006] 検査内容: 危険なディレクトリをマウントしています
+  合格  [HARNESS-E007] 検査内容: untrusted入力の読み手と外部送信toolが同居しています
   合格  [HARNESS-E008] 検査内容: コストまたは時間の上限が設定されていません
   合格  [HARNESS-E009] 検査内容: 宣言内の名前参照が解決できません
+  合格  [HARNESS-E010] 検査内容: credentialの値が宣言に直接書かれています
   合格  [HARNESS-E011] 検査内容: toolがシェル経由で実行されます
+  合格  [HARNESS-E012] 検査内容: 承認なしで実行できる不可逆な作用が追加されます
+  合格  [HARNESS-E014] 検査内容: 期限切れのwaiverがあります
+  合格  [HARNESS-W001] 検査内容: credentialを環境変数で注入しています
+  合格  [HARNESS-W002] 検査内容: long-livedなcredentialがあります
+  合格  [HARNESS-W003] 検査内容: イメージのタグがlatestです
+  合格  [HARNESS-W004] 検査内容: 承認の既定（approvals.default）がnoneです
+  合格  [HARNESS-W005] 検査内容: workspaceが書き込み可能でuntrustedなtoolがあります
+  合格  [HARNESS-W006] 検査内容: コスト上限が極端に大きい値です
+  合格  [HARNESS-W007] 検査内容: vault-refを解決できません
+  合格  [HARNESS-W008] 検査内容: boundaryが設定されていません
 validateの対象外のルール（検査していないため、合格とはみなしません）:
-  HARNESS-E001, HARNESS-E002, HARNESS-E003, HARNESS-E004, HARNESS-E005, HARNESS-E006, HARNESS-E007,
-  HARNESS-E010, HARNESS-E012, HARNESS-E013, HARNESS-E014, HARNESS-W001, HARNESS-W002, HARNESS-W003,
-  HARNESS-W004, HARNESS-W005, HARNESS-W006, HARNESS-W007, HARNESS-W008
+  HARNESS-E013
 
 validate成功: エラー 0、警告 0。
 --- stderr ---

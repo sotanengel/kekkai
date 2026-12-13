@@ -5,10 +5,40 @@ exit: 1
 宣言: harness.yaml (sha256:df7a1c672626...)
 
 検査エラー:
+  [HARNESS-E006] 危険なディレクトリをマウントしています
+    場所: runtime.filesystem.mounts[0].path (harness.yaml:16:9)
+    理由: mounts[0] の path "~/.ssh" は危険なマウント先です（ホーム全体、.ssh、.aws 等）。
+    修正: 機密ディレクトリ以外の、必要なパスだけをマウントしてください。
+
+  [HARNESS-E005] egressのホストがワイルドカードです
+    場所: runtime.network.egress[0].host (harness.yaml:20:9)
+    理由: egress の host "*.example.com" はワイルドカードです。到達可能なホストが不定になります。
+    修正: 具体的なホスト名に書き換えるか、正当な理由がある場合のみ waiver を付けてください。
+
   [HARNESS-E011] toolがシェル経由で実行されます
     場所: tools[mail-reader].command (harness.yaml:25:5)
     理由: tool mail-reader の command が文字列 "mail-mcp --all" です。文字列のコマンドはシェル経由で解釈され、引数の注入やコマンドの連結を許します。
     修正: command: ["mail-mcp", "--all"] のように、プログラムと引数を配列で書いてください。
+
+  [HARNESS-E007] untrusted入力の読み手と外部送信toolが同居しています
+    場所: tools[mail-reader].input_trust (harness.yaml:26:5), tools[slack-send] (harness.yaml:28:5)
+    理由: mail-reader は untrusted な入力を読み、slack-send は外部送信できます。入力中の指示で送信が誘発される経路（prompt injection）が成立します。
+    修正: slack-send に approval: required を付けるか、mail-reader と slack-send を別エージェントに分けてください。
+
+  [HARNESS-E002] irreversibleなtoolに承認ゲートがありません
+    場所: tools[slack-send].approval (harness.yaml:28:5)
+    理由: permissions.irreversible=true ですが tool slack-send の approval が required ではありません。
+    修正: approval: required を追加してください。
+
+  [HARNESS-E003] credentialのスコープが広すぎます
+    場所: credentials[gmail-token].scope (harness.yaml:44:5)
+    理由: credential gmail-token の scope "gmail:full-access" は広すぎます（admin / *:* / full-access 等）。
+    修正: 必要最小限のスコープ文字列に書き換えてください。
+
+  [HARNESS-E003] credentialのスコープが広すぎます
+    場所: credentials[slack-admin-token].scope (harness.yaml:48:5)
+    理由: credential slack-admin-token の scope "slack:admin" は広すぎます（admin / *:* / full-access 等）。
+    修正: 必要最小限のスコープ文字列に書き換えてください。
 
   [HARNESS-E008] コストまたは時間の上限が設定されていません
     場所: limits (harness.yaml)
@@ -20,13 +50,52 @@ exit: 1
             time:
               per_task: 30m
 
+警告:
+  [HARNESS-W003] イメージのタグがlatestです
+    場所: runtime.image (harness.yaml:11:3)
+    理由: イメージ "example/agent:latest" のタグが latest です。再現性が落ちます。
+    修正: 固定バージョンのタグかダイジェストを指定してください。
+
+  [HARNESS-W005] workspaceが書き込み可能でuntrustedなtoolがあります
+    場所: runtime.filesystem.workspace.mode (harness.yaml:14:3)
+    理由: workspace が read-write で、untrusted な tool があります。汚染されたファイルが残る経路があります。
+    修正: workspace を read-only にするか、untrusted tool を分離してください。
+
+  [HARNESS-W001] credentialを環境変数で注入しています
+    場所: credentials[openai-key].inject (harness.yaml:40:5)
+    理由: credential openai-key の inject が env です。プロセス環境から読めます。
+    修正: inject: egress-proxy を推奨します。
+
+  [HARNESS-W008] boundaryが設定されていません
+    場所: boundary (harness.yaml)
+    理由: boundary.ref がありません。組織・チームの上限に対する subset 解析を行っていません。
+    修正: boundary:
+            ref: ./boundary.yaml
+          を追加し、組織の上限ファイルを用意してください。
+
 検査したルール:
+  合格  [HARNESS-E001] 検査内容: toolの権限がruntimeの宣言を超えています
+  検出  [HARNESS-E002] 検査内容: irreversibleなtoolに承認ゲートがありません（1件）
+  検出  [HARNESS-E003] 検査内容: credentialのスコープが広すぎます（2件）
+  合格  [HARNESS-E004] 検査内容: egressに宣言されていない接続先があります
+  検出  [HARNESS-E005] 検査内容: egressのホストがワイルドカードです（1件）
+  検出  [HARNESS-E006] 検査内容: 危険なディレクトリをマウントしています（1件）
+  検出  [HARNESS-E007] 検査内容: untrusted入力の読み手と外部送信toolが同居しています（1件）
   検出  [HARNESS-E008] 検査内容: コストまたは時間の上限が設定されていません（1件）
   合格  [HARNESS-E009] 検査内容: 宣言内の名前参照が解決できません
+  合格  [HARNESS-E010] 検査内容: credentialの値が宣言に直接書かれています
   検出  [HARNESS-E011] 検査内容: toolがシェル経由で実行されます（1件）
+  合格  [HARNESS-E012] 検査内容: 承認なしで実行できる不可逆な作用が追加されます
+  合格  [HARNESS-E014] 検査内容: 期限切れのwaiverがあります
+  検出  [HARNESS-W001] 検査内容: credentialを環境変数で注入しています（1件）
+  合格  [HARNESS-W002] 検査内容: long-livedなcredentialがあります
+  検出  [HARNESS-W003] 検査内容: イメージのタグがlatestです（1件）
+  合格  [HARNESS-W004] 検査内容: 承認の既定（approvals.default）がnoneです
+  検出  [HARNESS-W005] 検査内容: workspaceが書き込み可能でuntrustedなtoolがあります（1件）
+  合格  [HARNESS-W006] 検査内容: コスト上限が極端に大きい値です
+  合格  [HARNESS-W007] 検査内容: vault-refを解決できません
+  検出  [HARNESS-W008] 検査内容: boundaryが設定されていません（1件）
 validateの対象外のルール（検査していないため、合格とはみなしません）:
-  HARNESS-E001, HARNESS-E002, HARNESS-E003, HARNESS-E004, HARNESS-E005, HARNESS-E006, HARNESS-E007,
-  HARNESS-E010, HARNESS-E012, HARNESS-E013, HARNESS-E014, HARNESS-W001, HARNESS-W002, HARNESS-W003,
-  HARNESS-W004, HARNESS-W005, HARNESS-W006, HARNESS-W007, HARNESS-W008
+  HARNESS-E013
 
-validate失敗: エラー 2、警告 0。
+validate失敗: エラー 8、警告 4。
