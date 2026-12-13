@@ -417,6 +417,7 @@ mod tests {
                 suite: crate::verify::Suite::All,
                 skip_eval: false,
                 against_plan: None,
+                eval_explicit: false,
             },
             &Ok(dir.clone()),
         );
@@ -457,6 +458,7 @@ mod tests {
                 suite: crate::verify::Suite::All,
                 skip_eval: false,
                 against_plan: None,
+                eval_explicit: false,
             },
             &Ok(dir.clone()),
         );

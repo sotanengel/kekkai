@@ -303,6 +303,14 @@ pub fn verify(report: &crate::commands::verify::Report, options: Options) -> Ren
             ),
             ..Rendered::default()
         },
+        // FIX-023: Explicit eval request without eval defined
+        Outcome::EvalNotDefined => Rendered {
+            stderr: format!(
+                "{}: evalが定義されていません。verification.eval を宣言に追加してください。\n",
+                paint("verify失敗", RED, options.color.stderr),
+            ),
+            ..Rendered::default()
+        },
     }
 }
 
@@ -671,6 +679,7 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
                 text.push('\n');
             }
 
+            // FIX-026: Split permission increase and decrease headings
             let increases: Vec<_> = body
                 .changes
                 .iter()
@@ -681,8 +690,8 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
                 .iter()
                 .filter(|c| c.kind == ChangeKind::PermissionDecrease)
                 .collect();
-            if (!increases.is_empty() || !decreases.is_empty()) && !quiet {
-                text.push_str("権限の増分:\n");
+            if !increases.is_empty() && !quiet {
+                text.push_str("権限の追加:\n");
                 for change in &increases {
                     let line = if change.summary.contains("approval-bypass:") {
                         paint(
@@ -695,6 +704,10 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
                     };
                     let _ = writeln!(text, "{line}");
                 }
+                text.push('\n');
+            }
+            if !decreases.is_empty() && !quiet {
+                text.push_str("権限の削除:\n");
                 for change in &decreases {
                     let _ = writeln!(text, "  {}", change.summary);
                 }
@@ -838,7 +851,7 @@ mod tests {
         assert!(err.contains("場所: limits (harness.yaml)"), "{err}");
         assert!(err.contains("理由: "), "{err}");
         assert!(err.contains("修正: "), "{err}");
-        assert!(err.contains("エラー 8、警告 5"), "{err}");
+        assert!(err.contains("エラー 8、警告 6"), "{err}");
         assert!(err.contains("[HARNESS-E005]"), "{err}");
         assert!(err.contains("[HARNESS-E006]"), "{err}");
         assert!(err.contains("[HARNESS-W008]"), "{err}");

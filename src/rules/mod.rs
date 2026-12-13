@@ -144,6 +144,36 @@ pub const RULES: &[Rule] = &[
         stage: Stage::Lint,
         check: lint::warnings,
     },
+    Rule {
+        id: RuleId::ApproversEmpty,
+        stage: Stage::Lint,
+        check: lint::w011_approvers_empty,
+    },
+    Rule {
+        id: RuleId::DailyLimitBelowTask,
+        stage: Stage::Lint,
+        check: lint::w012_daily_below_task,
+    },
+    Rule {
+        id: RuleId::ExtremeResources,
+        stage: Stage::Lint,
+        check: lint::w013_extreme_resources,
+    },
+    Rule {
+        id: RuleId::TimeoutMismatch,
+        stage: Stage::Lint,
+        check: lint::w014_timeout_mismatch,
+    },
+    Rule {
+        id: RuleId::DuplicateEgress,
+        stage: Stage::Lint,
+        check: lint::w015_duplicate_egress,
+    },
+    Rule {
+        id: RuleId::CostLimitTooLow,
+        stage: Stage::Lint,
+        check: lint::w016_cost_limit_too_low,
+    },
 ];
 
 /// The distinct rules [`check`] runs, in ID order.
@@ -174,6 +204,12 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::BoundaryNotConfigured,
     RuleId::UnusedOrMisusedCredential,
     RuleId::DnsOpen,
+    RuleId::ApproversEmpty,
+    RuleId::DailyLimitBelowTask,
+    RuleId::ExtremeResources,
+    RuleId::TimeoutMismatch,
+    RuleId::DuplicateEgress,
+    RuleId::CostLimitTooLow,
 ];
 
 /// Result of running every rule and applying waivers.

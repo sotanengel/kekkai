@@ -50,4 +50,4 @@ exit: 1
             time:
               per_task: 30m
 
-validate失敗: エラー 8、警告 5。
+validate失敗: エラー 8、警告 6。

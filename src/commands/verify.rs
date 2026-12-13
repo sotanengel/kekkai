@@ -25,6 +25,8 @@ pub struct Options {
     pub skip_eval: bool,
     /// Plan JSON path (`--against-plan`); overrides suite selection when set.
     pub against_plan: Option<PathBuf>,
+    /// Whether --suite eval was explicitly requested (not via --against-plan or default).
+    pub eval_explicit: bool,
 }
 
 /// Outcome of verify.
@@ -55,6 +57,8 @@ pub enum Outcome {
         /// OS error.
         err: io::Error,
     },
+    /// FIX-023: --suite eval was explicit but eval is not defined.
+    EvalNotDefined,
 }
 
 /// Report.
@@ -74,7 +78,8 @@ impl Report {
     pub fn exit(&self) -> Exit {
         match &self.outcome {
             Outcome::Done { result, .. } if result.passed() => Exit::Success,
-            Outcome::Done { .. } => Exit::Failure,
+            // FIX-023: Explicit eval request without eval defined is a failure
+            Outcome::Done { .. } | Outcome::EvalNotDefined => Exit::Failure,
             Outcome::Invalid(_)
             | Outcome::Unloadable(_)
             | Outcome::BadPlan { .. }
@@ -98,6 +103,16 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
         Ok(loaded) => loaded,
         Err(report) => return report,
     };
+
+    // FIX-023: Check if eval is explicitly requested but not defined
+    if options.eval_explicit && loaded.parsed.manifest.verification.eval.is_none() {
+        return Report {
+            file: Some(loaded.shown),
+            hash: Some(loaded.hash),
+            outcome: Outcome::EvalNotDefined,
+        };
+    }
+
     let (suite, skip_eval) = match resolve_suite(options, &loaded) {
         Ok(pair) => pair,
         Err(report) => return report,

@@ -87,6 +87,18 @@ pub enum RuleId {
     UnusedOrMisusedCredential,
     /// W010: DNS resolution is open.
     DnsOpen,
+    /// W011: approvals require approvers but none are configured.
+    ApproversEmpty,
+    /// W012: `per_day_usd` is less than `per_task_usd`.
+    DailyLimitBelowTask,
+    /// W013: resources are extreme (absurd memory, etc.).
+    ExtremeResources,
+    /// W014: timeout and `per_task` mismatch.
+    TimeoutMismatch,
+    /// W015: duplicate egress hosts.
+    DuplicateEgress,
+    /// W016: cost limit is extremely small.
+    CostLimitTooLow,
 }
 
 impl RuleId {
@@ -118,6 +130,12 @@ impl RuleId {
         Self::BoundaryNotConfigured,
         Self::UnusedOrMisusedCredential,
         Self::DnsOpen,
+        Self::ApproversEmpty,
+        Self::DailyLimitBelowTask,
+        Self::ExtremeResources,
+        Self::TimeoutMismatch,
+        Self::DuplicateEgress,
+        Self::CostLimitTooLow,
     ];
 
     /// The ID without the prefix, such as `E008`.
@@ -150,6 +168,12 @@ impl RuleId {
             Self::PrivateIpEgress => "E016",
             Self::UnusedOrMisusedCredential => "W009",
             Self::DnsOpen => "W010",
+            Self::ApproversEmpty => "W011",
+            Self::DailyLimitBelowTask => "W012",
+            Self::ExtremeResources => "W013",
+            Self::TimeoutMismatch => "W014",
+            Self::DuplicateEgress => "W015",
+            Self::CostLimitTooLow => "W016",
         }
     }
 
@@ -166,7 +190,13 @@ impl RuleId {
             | Self::UnresolvedVaultRef
             | Self::BoundaryNotConfigured
             | Self::UnusedOrMisusedCredential
-            | Self::DnsOpen => Severity::Warning,
+            | Self::DnsOpen
+            | Self::ApproversEmpty
+            | Self::DailyLimitBelowTask
+            | Self::ExtremeResources
+            | Self::TimeoutMismatch
+            | Self::DuplicateEgress
+            | Self::CostLimitTooLow => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -207,6 +237,12 @@ impl RuleId {
             }
             Self::UnusedOrMisusedCredential => "credentialが未使用または不適切に使用されています",
             Self::DnsOpen => "DNS解決がopenです",
+            Self::ApproversEmpty => "承認が必要ですがapproversが設定されていません",
+            Self::DailyLimitBelowTask => "per_day_usdがper_task_usdより小さいです",
+            Self::ExtremeResources => "resourcesの値が極端です",
+            Self::TimeoutMismatch => "resources.timeoutとlimits.time.per_taskが一致しません",
+            Self::DuplicateEgress => "egressに重複したホストがあります",
+            Self::CostLimitTooLow => "コスト上限が極端に小さい値です",
         }
     }
 
@@ -295,7 +331,7 @@ mod tests {
         let codes: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.code()).collect();
         let expected: Vec<String> = (1..=16)
             .map(|n| format!("E{n:03}"))
-            .chain((1..=10).map(|n| format!("W{n:03}")))
+            .chain((1..=16).map(|n| format!("W{n:03}")))
             .collect();
         assert_eq!(codes, expected);
         assert_eq!(codes.iter().collect::<HashSet<_>>().len(), codes.len());

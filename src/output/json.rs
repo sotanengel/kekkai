@@ -770,6 +770,7 @@ struct VerifyErrorDetail {
 
 /// Renders a `verify` report as JSON.
 #[must_use]
+#[allow(clippy::too_many_lines)] // Maps each outcome variant; splitting would obscure the structure.
 pub fn verify(report: &crate::commands::verify::Report, options: Options) -> Rendered {
     use crate::commands::verify::Outcome;
 
@@ -850,6 +851,20 @@ pub fn verify(report: &crate::commands::verify::Report, options: Options) -> Ren
                     kind: "io",
                     message: format!("{}: {}", path.display(), err),
                     fix: "ファイルの権限を確認してください。".to_owned(),
+                }),
+            ),
+            // FIX-023: Explicit eval request without eval defined
+            Outcome::EvalNotDefined => (
+                Status::Fail,
+                0,
+                0,
+                false,
+                Vec::new(),
+                None,
+                Some(VerifyErrorDetail {
+                    kind: "eval_not_defined",
+                    message: "evalが定義されていません".to_owned(),
+                    fix: "verification.eval を宣言に追加してください。".to_owned(),
                 }),
             ),
         };
@@ -1017,7 +1032,7 @@ mod tests {
         let doc = document(&render(BROKEN, Options::default()));
         assert_eq!(doc["status"], "fail");
         assert_eq!(doc["summary"]["errors"], 8);
-        assert_eq!(doc["summary"]["warnings"], 5);
+        assert_eq!(doc["summary"]["warnings"], 6);
         let checks = doc["checks"].as_array().unwrap();
         let shell = checks
             .iter()
