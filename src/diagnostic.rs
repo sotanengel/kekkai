@@ -79,6 +79,14 @@ pub enum RuleId {
     UnresolvedVaultRef,
     /// W008: no boundary is configured.
     BoundaryNotConfigured,
+    /// E015: a model credential is passed to a tool.
+    ModelCredentialOnTool,
+    /// E016: egress targets a private, loopback, or metadata IP.
+    PrivateIpEgress,
+    /// W009: a credential is unused or misused (network:none tool with API cred).
+    UnusedOrMisusedCredential,
+    /// W010: DNS resolution is open.
+    DnsOpen,
 }
 
 impl RuleId {
@@ -98,6 +106,8 @@ impl RuleId {
         Self::NewApprovalBypass,
         Self::BoundaryExceeded,
         Self::ExpiredWaiver,
+        Self::ModelCredentialOnTool,
+        Self::PrivateIpEgress,
         Self::CredentialInjectedAsEnv,
         Self::LongLivedCredential,
         Self::LatestImageTag,
@@ -106,6 +116,8 @@ impl RuleId {
         Self::CostLimitTooHigh,
         Self::UnresolvedVaultRef,
         Self::BoundaryNotConfigured,
+        Self::UnusedOrMisusedCredential,
+        Self::DnsOpen,
     ];
 
     /// The ID without the prefix, such as `E008`.
@@ -134,6 +146,10 @@ impl RuleId {
             Self::CostLimitTooHigh => "W006",
             Self::UnresolvedVaultRef => "W007",
             Self::BoundaryNotConfigured => "W008",
+            Self::ModelCredentialOnTool => "E015",
+            Self::PrivateIpEgress => "E016",
+            Self::UnusedOrMisusedCredential => "W009",
+            Self::DnsOpen => "W010",
         }
     }
 
@@ -148,7 +164,9 @@ impl RuleId {
             | Self::WritableWorkspaceWithUntrustedTool
             | Self::CostLimitTooHigh
             | Self::UnresolvedVaultRef
-            | Self::BoundaryNotConfigured => Severity::Warning,
+            | Self::BoundaryNotConfigured
+            | Self::UnusedOrMisusedCredential
+            | Self::DnsOpen => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -183,6 +201,12 @@ impl RuleId {
             Self::CostLimitTooHigh => "コスト上限が極端に大きい値です",
             Self::UnresolvedVaultRef => "vault-refを解決できません",
             Self::BoundaryNotConfigured => "boundaryが設定されていません",
+            Self::ModelCredentialOnTool => "modelのcredentialがtoolに渡されています",
+            Self::PrivateIpEgress => {
+                "egressがプライベート/ループバック/メタデータIPを参照しています"
+            }
+            Self::UnusedOrMisusedCredential => "credentialが未使用または不適切に使用されています",
+            Self::DnsOpen => "DNS解決がopenです",
         }
     }
 
@@ -269,9 +293,9 @@ mod tests {
     #[test]
     fn every_rule_of_the_design_document_has_a_unique_id() {
         let codes: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.code()).collect();
-        let expected: Vec<String> = (1..=14)
+        let expected: Vec<String> = (1..=16)
             .map(|n| format!("E{n:03}"))
-            .chain((1..=8).map(|n| format!("W{n:03}")))
+            .chain((1..=10).map(|n| format!("W{n:03}")))
             .collect();
         assert_eq!(codes, expected);
         assert_eq!(codes.iter().collect::<HashSet<_>>().len(), codes.len());

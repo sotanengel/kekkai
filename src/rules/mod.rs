@@ -115,6 +115,31 @@ pub const RULES: &[Rule] = &[
         check: lint::e011_shell_tokens,
     },
     Rule {
+        id: RuleId::ModelCredentialOnTool,
+        stage: Stage::Lint,
+        check: lint::e015_model_credential_on_tool,
+    },
+    Rule {
+        id: RuleId::PrivateIpEgress,
+        stage: Stage::Lint,
+        check: lint::e016_private_ip_egress,
+    },
+    Rule {
+        id: RuleId::UnusedOrMisusedCredential,
+        stage: Stage::Lint,
+        check: lint::w009_credential_warnings,
+    },
+    Rule {
+        id: RuleId::DnsOpen,
+        stage: Stage::Lint,
+        check: lint::w010_dns_open,
+    },
+    Rule {
+        id: RuleId::UndeclaredEgress,
+        stage: Stage::Lint,
+        check: lint::http_security_warnings,
+    },
+    Rule {
         id: RuleId::BoundaryNotConfigured,
         stage: Stage::Lint,
         check: lint::warnings,
@@ -137,6 +162,8 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::NewApprovalBypass,
     RuleId::BoundaryExceeded,
     RuleId::ExpiredWaiver,
+    RuleId::ModelCredentialOnTool,
+    RuleId::PrivateIpEgress,
     RuleId::CredentialInjectedAsEnv,
     RuleId::LongLivedCredential,
     RuleId::LatestImageTag,
@@ -145,6 +172,8 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::CostLimitTooHigh,
     RuleId::UnresolvedVaultRef,
     RuleId::BoundaryNotConfigured,
+    RuleId::UnusedOrMisusedCredential,
+    RuleId::DnsOpen,
 ];
 
 /// Result of running every rule and applying waivers.

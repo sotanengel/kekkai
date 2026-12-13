@@ -32,4 +32,10 @@ exit: 1
               lifetime: short-lived
               max_ttl: 1h
 
-validate失敗: エラー 3、警告 0。
+警告:
+  [HARNESS-W009] credentialが未使用または不適切に使用されています
+    場所: credentials[anthropic-api-key].name (harness.yaml:60:5)
+    理由: credential anthropic-api-key は宣言されていますが、modelやtoolで使用されていません。
+    修正: 不要なcredentialを削除するか、適切なtoolで使用してください。
+
+validate失敗: エラー 3、警告 1。

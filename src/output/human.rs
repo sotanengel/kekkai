@@ -806,7 +806,7 @@ mod tests {
         assert!(err.contains("場所: limits (harness.yaml)"), "{err}");
         assert!(err.contains("理由: "), "{err}");
         assert!(err.contains("修正: "), "{err}");
-        assert!(err.contains("エラー 8、警告 4"), "{err}");
+        assert!(err.contains("エラー 8、警告 5"), "{err}");
         assert!(err.contains("[HARNESS-E005]"), "{err}");
         assert!(err.contains("[HARNESS-E006]"), "{err}");
         assert!(err.contains("[HARNESS-W008]"), "{err}");

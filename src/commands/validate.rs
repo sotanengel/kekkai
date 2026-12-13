@@ -294,8 +294,20 @@ mod tests {
                 (RuleId::BrokenReference, "model.credential".to_owned()),
                 (RuleId::ShellCommand, "tools[0].command".to_owned()),
                 (
+                    RuleId::ModelCredentialOnTool,
+                    "tools[1].credentials".to_owned()
+                ),
+                (
                     RuleId::BrokenReference,
                     "tools[1].credentials[0]".to_owned()
+                ),
+                (
+                    RuleId::UnusedOrMisusedCredential,
+                    "credentials[0].name".to_owned()
+                ),
+                (
+                    RuleId::UnusedOrMisusedCredential,
+                    "credentials[1].name".to_owned()
                 ),
             ]
         );

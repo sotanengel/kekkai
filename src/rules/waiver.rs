@@ -10,6 +10,7 @@ pub const NON_WAIVABLE: &[RuleId] = &[
     RuleId::IrreversibleWithoutApproval, // E002
     RuleId::CredentialValueInManifest,   // E010
     RuleId::BoundaryExceeded,            // E013
+    RuleId::ModelCredentialOnTool,       // E015
 ];
 
 /// A finding that a waiver suppressed, still shown in plan output.

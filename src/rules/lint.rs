@@ -39,12 +39,20 @@ const SECRET_PREFIXES: &[&str] = &[
 const COST_WARN_USD: f64 = 100.0;
 
 /// Dangerous path fragments (HARNESS-E006).
+/// FIX-004: Expanded to include /etc, docker.sock, .git, .harness, path escape via ..
 fn is_dangerous_mount(path: &str) -> bool {
     let p = path.trim();
     if p == "/" || p == "~" {
         return true;
     }
     let lower = p.to_ascii_lowercase();
+
+    // Path escape via .. (normalized or not)
+    if p.contains("..") {
+        return true;
+    }
+
+    // Sensitive system directories
     lower == "/home"
         || lower.starts_with("/home/")
         || lower.starts_with("~/")
@@ -52,8 +60,19 @@ fn is_dangerous_mount(path: &str) -> bool {
         || lower.contains("/.aws")
         || lower.contains("/.gnupg")
         || lower.contains("/.kube")
+        // FIX-004: Additional dangerous paths
+        || lower == "/etc"
+        || lower.starts_with("/etc/")
+        || lower.contains("docker.sock")
+        || lower.contains("/.git")
+        || lower == ".git"
+        || lower.starts_with(".git/")
+        || lower.contains("/.harness")
+        || lower == ".harness"
+        || lower.starts_with(".harness/")
 }
 
+/// FIX-016: Expanded to include root, owner, write-all, full, trailing :*
 fn scope_too_broad(scope: &str) -> bool {
     let s = scope.to_ascii_lowercase();
     s.contains("admin")
@@ -62,6 +81,14 @@ fn scope_too_broad(scope: &str) -> bool {
         || s.contains("full_access")
         || s == "*"
         || s.contains(":write:all")
+        // FIX-016: Additional broad scope patterns
+        || s.contains("root")
+        || s.contains("owner")
+        || s.contains("write-all")
+        || s == "full"
+        || s.starts_with("full:")
+        || s.contains(":full")
+        || s.ends_with(":*")
 }
 
 fn looks_like_secret(text: &str) -> bool {
@@ -394,8 +421,12 @@ pub(super) fn e008_nonpositive(input: Input<'_>) -> Vec<Diagnostic> {
 }
 
 /// HARNESS-E010: credential-like values written in the manifest.
+/// FIX-006: Extended to scan metadata.description, command args, urls.
 pub(super) fn e010(input: Input<'_>) -> Vec<Diagnostic> {
+    use crate::manifest::model::{CommandSpec, ToolSource};
     let mut out = Vec::new();
+
+    // Scan credential source values
     for (i, cred) in input.manifest.credentials.iter().enumerate() {
         let texts: Vec<(&str, String)> = match &cred.source {
             CredentialSource::Env { var } => vec![("env", var.as_str().to_owned())],
@@ -421,21 +452,69 @@ pub(super) fn e010(input: Input<'_>) -> Vec<Diagnostic> {
             }
         }
     }
-    // Also scan free-text description fields lightly.
+
+    // FIX-006: Scan metadata.description
+    if looks_like_secret(input.manifest.metadata.description.as_str()) {
+        out.push(Diagnostic::new(
+            RuleId::CredentialValueInManifest,
+            FieldPath::root().field("metadata").field("description"),
+            "metadata.description に APIキーらしい文字列が含まれています。",
+            "秘密情報を description から削除してください。",
+        ));
+    }
+
+    // Scan tool descriptions, command args, and urls
     for (i, tool) in input.manifest.tools.iter().enumerate() {
+        let tool_path = FieldPath::root().field("tools").index(i);
+
+        // Tool description
         if looks_like_secret(tool.description.as_str()) {
             out.push(Diagnostic::new(
                 RuleId::CredentialValueInManifest,
-                FieldPath::root()
-                    .field("tools")
-                    .index(i)
-                    .field("description"),
+                tool_path.field("description"),
                 format!(
                     "tool {} の description に APIキーらしい文字列が含まれています。",
                     tool.name
                 ),
                 "秘密情報を description から削除してください。",
             ));
+        }
+
+        // FIX-006: Scan command args
+        match &tool.source {
+            ToolSource::Mcp { command } | ToolSource::Local { command } => {
+                let args_to_check: Vec<&str> = match command {
+                    CommandSpec::Argv(argv) => argv.args.iter().map(Text::as_str).collect(),
+                    CommandSpec::Shell(text) => vec![text.as_str()],
+                };
+                for (arg_idx, arg) in args_to_check.iter().enumerate() {
+                    if looks_like_secret(arg) {
+                        out.push(Diagnostic::new(
+                            RuleId::CredentialValueInManifest,
+                            tool_path.field("command"),
+                            format!(
+                                "tool {} の command引数[{}] に APIキーらしい文字列が含まれています。",
+                                tool.name, arg_idx
+                            ),
+                            "秘密情報をコマンド引数から削除し、環境変数やファイル経由で渡してください。",
+                        ));
+                    }
+                }
+            }
+            // FIX-006: Scan HTTP tool URLs
+            ToolSource::Http { url } => {
+                if looks_like_secret(url.text().as_str()) {
+                    out.push(Diagnostic::new(
+                        RuleId::CredentialValueInManifest,
+                        tool_path.field("url"),
+                        format!(
+                            "tool {} の url に APIキーらしい文字列が含まれています。",
+                            tool.name
+                        ),
+                        "秘密情報をURLから削除し、認証は credential 経由で渡してください。",
+                    ));
+                }
+            }
         }
     }
     out
@@ -596,7 +675,89 @@ fn image_tag_is_latest(image: &str) -> bool {
     }
 }
 
+/// FIX-005: Extended shell detection patterns
+fn is_shell_interpreter(prog: &str) -> bool {
+    matches!(
+        prog,
+        "sh" | "bash" | "/bin/sh" | "/bin/bash" | "zsh" | "/bin/zsh"
+    )
+}
+
+/// FIX-005: Check for inline code execution patterns
+fn has_inline_code_flag(prog: &str, args: &[impl AsRef<str>]) -> bool {
+    let prog_base = prog.rsplit('/').next().unwrap_or(prog);
+    match prog_base {
+        "sh" | "bash" | "zsh" => args.iter().any(|a| a.as_ref() == "-c"),
+        "python" | "python3" | "python2" => args.iter().any(|a| a.as_ref() == "-c"),
+        "node" | "nodejs" => args
+            .iter()
+            .any(|a| a.as_ref() == "-e" || a.as_ref() == "--eval"),
+        "ruby" => args.iter().any(|a| a.as_ref() == "-e"),
+        "perl" => args.iter().any(|a| a.as_ref() == "-e"),
+        _ => false,
+    }
+}
+
+/// FIX-005: Check for shell invocation via env/xargs/find/awk patterns
+fn has_shell_invocation_pattern(prog: &str, args: &[impl AsRef<str>]) -> bool {
+    let prog_base = prog.rsplit('/').next().unwrap_or(prog);
+
+    // env bash / env sh
+    if prog_base == "env" {
+        return args.iter().any(|a| {
+            let arg = a.as_ref();
+            is_shell_interpreter(arg)
+        });
+    }
+
+    // xargs sh / xargs bash
+    if prog_base == "xargs" {
+        return args.iter().any(|a| {
+            let arg = a.as_ref();
+            is_shell_interpreter(arg)
+        });
+    }
+
+    // find -exec sh / find -exec bash
+    if prog_base == "find" {
+        let args_str: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+        for (i, arg) in args_str.iter().enumerate() {
+            if (*arg == "-exec" || *arg == "-execdir")
+                && let Some(next) = args_str.get(i + 1)
+                && is_shell_interpreter(next)
+            {
+                return true;
+            }
+        }
+    }
+
+    // awk with system() call
+    if prog_base == "awk" || prog_base == "gawk" || prog_base == "mawk" {
+        return args.iter().any(|a| {
+            let arg = a.as_ref();
+            arg.contains("system(")
+        });
+    }
+
+    false
+}
+
+/// FIX-005: Check for curl piping to shell patterns in command text
+fn has_curl_pipe_pattern(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    // curl ... | sh / curl ... | bash
+    (lower.contains("curl ") || lower.contains("wget "))
+        && (lower.contains("| sh")
+            || lower.contains("|sh")
+            || lower.contains("| bash")
+            || lower.contains("|bash")
+            || lower.contains("| /bin/sh")
+            || lower.contains("| /bin/bash"))
+}
+
 /// Scan argv / shell text for `sh -c` style (extra E011).
+/// FIX-005: Extended for python3 -c, node -e, ruby -e, perl -e, env bash,
+/// xargs sh, find -exec sh, awk system, curl piping to shell.
 pub(super) fn e011_shell_tokens(input: Input<'_>) -> Vec<Diagnostic> {
     use crate::manifest::model::{CommandSpec, ToolSource};
     let mut out = Vec::new();
@@ -605,15 +766,28 @@ pub(super) fn e011_shell_tokens(input: Input<'_>) -> Vec<Diagnostic> {
             ToolSource::Mcp { command } | ToolSource::Local { command } => command,
             ToolSource::Http { .. } => continue,
         };
-        let bad = match command {
+        let (bad, reason) = match command {
             CommandSpec::Argv(argv) => {
                 let prog = argv.program.as_str();
-                (prog == "sh" || prog == "bash" || prog == "/bin/sh" || prog == "/bin/bash")
-                    && argv.args.iter().any(|a| a.as_str() == "-c")
+                let arg_strs: Vec<&str> = argv.args.iter().map(Text::as_str).collect();
+
+                if has_inline_code_flag(prog, &arg_strs) {
+                    (true, "インライン実行(-c/-e)を含みます")
+                } else if has_shell_invocation_pattern(prog, &arg_strs) {
+                    (true, "シェル呼び出しパターンを含みます")
+                } else {
+                    (false, "")
+                }
             }
             CommandSpec::Shell(text) => {
                 let s = text.as_str();
-                s.contains("sh -c") || s.contains("bash -c")
+                if s.contains("sh -c") || s.contains("bash -c") {
+                    (true, "sh/bash -c を含みます")
+                } else if has_curl_pipe_pattern(s) {
+                    (true, "curl/wgetの出力をシェルにパイプしています")
+                } else {
+                    (false, "")
+                }
             }
         };
         if bad {
@@ -621,8 +795,8 @@ pub(super) fn e011_shell_tokens(input: Input<'_>) -> Vec<Diagnostic> {
                 RuleId::ShellCommand,
                 FieldPath::root().field("tools").index(i).field("command"),
                 format!(
-                    "tool {} の command が sh/bash -c を含みます。シェル経由の実行は禁止です。",
-                    tool.name
+                    "tool {} の command が{}。シェル経由の実行は禁止です。",
+                    tool.name, reason
                 ),
                 "シェルを使わず、実行するプログラムと引数を配列で書いてください。",
             ));
@@ -671,4 +845,469 @@ fn civil_from_days(days: i32) -> Date {
         u8::try_from(m).unwrap_or(1),
         u8::try_from(d).unwrap_or(1),
     )
+}
+
+/// FIX-011: E015 - Model credential passed to a tool.
+pub(super) fn e015_model_credential_on_tool(input: Input<'_>) -> Vec<Diagnostic> {
+    let Some(model_cred) = &input.manifest.model.credential else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for (i, tool) in input.manifest.tools.iter().enumerate() {
+        if tool.credentials.iter().any(|c| c == model_cred) {
+            out.push(Diagnostic::new(
+                RuleId::ModelCredentialOnTool,
+                FieldPath::root()
+                    .field("tools")
+                    .index(i)
+                    .field("credentials"),
+                format!(
+                    "tool {} が model の credential \"{}\" を使用しています。model用のcredentialをtoolに渡してはいけません。",
+                    tool.name, model_cred
+                ),
+                "tool専用のcredentialを別途定義し、そちらを使用してください。",
+            ));
+        }
+    }
+    out
+}
+
+/// FIX-011: W009 - Unused or misused credentials.
+/// - Credential declared but not used by model or any tool
+/// - Tool with network:none using an external API credential
+pub(super) fn w009_credential_warnings(input: Input<'_>) -> Vec<Diagnostic> {
+    use std::collections::HashSet;
+
+    let mut out = Vec::new();
+    let m = input.manifest;
+
+    // Collect all used credential names
+    let mut used: HashSet<&str> = HashSet::new();
+    if let Some(ref cred) = m.model.credential {
+        used.insert(cred.as_str());
+    }
+    for tool in &m.tools {
+        for cred in &tool.credentials {
+            used.insert(cred.as_str());
+        }
+    }
+
+    // Check for unused credentials
+    for (i, cred) in m.credentials.iter().enumerate() {
+        if !used.contains(cred.name.as_str()) {
+            out.push(Diagnostic::new(
+                RuleId::UnusedOrMisusedCredential,
+                FieldPath::root()
+                    .field("credentials")
+                    .index(i)
+                    .field("name"),
+                format!(
+                    "credential {} は宣言されていますが、modelやtoolで使用されていません。",
+                    cred.name
+                ),
+                "不要なcredentialを削除するか、適切なtoolで使用してください。",
+            ));
+        }
+    }
+
+    // Check for network:none tool with external API credential
+    for (i, tool) in m.tools.iter().enumerate() {
+        if tool.permissions.network == NetworkAccess::NoNetwork && !tool.credentials.is_empty() {
+            // Check if any credential looks like an external API credential
+            for cred_name in &tool.credentials {
+                if let Some((_, cred)) = input.references.credential(cred_name) {
+                    // API credentials typically have scope patterns indicating external services
+                    let scope_lower = cred.scope.0.to_ascii_lowercase();
+                    let is_external_api = scope_lower.contains("api")
+                        || scope_lower.contains("model")
+                        || scope_lower.contains("slack")
+                        || scope_lower.contains("github")
+                        || scope_lower.contains("gmail");
+
+                    if is_external_api {
+                        out.push(Diagnostic::new(
+                            RuleId::UnusedOrMisusedCredential,
+                            FieldPath::root()
+                                .field("tools")
+                                .index(i)
+                                .field("credentials"),
+                            format!(
+                                "tool {} は network:none ですが、外部APIのcredential \"{}\" を持っています。",
+                                tool.name, cred.name
+                            ),
+                            "permissions.network を egress-declared にするか、credentialを削除してください。",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// FIX-012: Check if a host string represents a private/loopback/metadata IP.
+fn is_private_or_metadata_host(host: &str) -> bool {
+    // Known metadata/loopback hostnames
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower == "metadata.google.internal" {
+        return true;
+    }
+
+    // Check for IPv6 loopback
+    if host == "::1" {
+        return true;
+    }
+
+    // Try to parse as IPv4
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        let octets = ip.octets();
+        // 127.0.0.0/8 (loopback)
+        if octets[0] == 127 {
+            return true;
+        }
+        // 10.0.0.0/8 (private)
+        if octets[0] == 10 {
+            return true;
+        }
+        // 172.16.0.0/12 (private)
+        if octets[0] == 172 && (16..=31).contains(&octets[1]) {
+            return true;
+        }
+        // 192.168.0.0/16 (private)
+        if octets[0] == 192 && octets[1] == 168 {
+            return true;
+        }
+        // 169.254.0.0/16 (link-local, includes AWS metadata 169.254.169.254)
+        if octets[0] == 169 && octets[1] == 254 {
+            return true;
+        }
+    }
+
+    // Check for specific metadata IP strings without parsing
+    // (in case the manifest has them as strings)
+    host == "169.254.169.254" || host == "127.0.0.1"
+}
+
+/// FIX-012: E016 - Egress to private/loopback/metadata IP.
+pub(super) fn e016_private_ip_egress(input: Input<'_>) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+
+    for (i, egress) in input.manifest.runtime.network.egress.iter().enumerate() {
+        let host = egress.host.text().as_str();
+        if is_private_or_metadata_host(host) {
+            out.push(Diagnostic::new(
+                RuleId::PrivateIpEgress,
+                FieldPath::root()
+                    .field("runtime")
+                    .field("network")
+                    .field("egress")
+                    .index(i)
+                    .field("host"),
+                format!(
+                    "egress の host \"{host}\" はプライベート/ループバック/メタデータIPです。セキュリティリスクがあります。",
+                ),
+                "このegressが本当に必要な場合は、waiverを追加してください。",
+            ));
+        }
+    }
+
+    out
+}
+
+/// FIX-012: W010 - DNS resolution is open.
+pub(super) fn w010_dns_open(input: Input<'_>) -> Vec<Diagnostic> {
+    use crate::manifest::model::Dns;
+
+    if input.manifest.runtime.network.dns == Dns::Open {
+        vec![Diagnostic::new(
+            RuleId::DnsOpen,
+            FieldPath::root()
+                .field("runtime")
+                .field("network")
+                .field("dns"),
+            "runtime.network.dns が open です。任意のホストを解決できるため、データ漏洩のリスクがあります。",
+            "dns: restricted を使用して、egress で宣言されたホストのみ解決可能にしてください。",
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+/// FIX-017: Check for plain HTTP (non-HTTPS) URLs.
+fn is_plain_http(url: &str) -> bool {
+    url.starts_with("http://")
+}
+
+/// FIX-017: W011 - Plain HTTP URL (no HTTPS) or port mismatch.
+/// Note: We're using E004/warning for http as it's about destination security,
+/// but we implement checks here and add to existing warnings.
+pub(super) fn http_security_warnings(input: Input<'_>) -> Vec<Diagnostic> {
+    use crate::manifest::model::ToolSource;
+    let mut out = Vec::new();
+    let m = input.manifest;
+
+    // Check model endpoint
+    if let Some(endpoint) = &m.model.endpoint {
+        let url_str = endpoint.text().as_str();
+        if is_plain_http(url_str) {
+            out.push(Diagnostic::new(
+                RuleId::UndeclaredEgress,
+                FieldPath::root().field("model").field("endpoint"),
+                format!(
+                    "model.endpoint \"{url_str}\" が http:// を使用しています。HTTPSを使用してください。",
+                ),
+                "https:// を使用してください。",
+            ));
+        }
+    }
+
+    // Check tool URLs
+    for (i, tool) in m.tools.iter().enumerate() {
+        if let ToolSource::Http { url } = &tool.source {
+            let url_str = url.text().as_str();
+            if is_plain_http(url_str) {
+                out.push(Diagnostic::new(
+                    RuleId::UndeclaredEgress,
+                    FieldPath::root().field("tools").index(i).field("url"),
+                    format!(
+                        "tool {} の url \"{}\" が http:// を使用しています。HTTPSを使用してください。",
+                        tool.name, url_str
+                    ),
+                    "https:// を使用してください。",
+                ));
+            }
+
+            // FIX-017: Check port matches egress declaration
+            if let Some((host, port)) = extract_host_port(url_str) {
+                let declared = m
+                    .runtime
+                    .network
+                    .egress
+                    .iter()
+                    .any(|e| e.host.text().as_str() == host && e.port.get() == port);
+                if !declared
+                    && m.runtime
+                        .network
+                        .egress
+                        .iter()
+                        .any(|e| e.host.text().as_str() == host)
+                {
+                    // Host is declared but port doesn't match
+                    out.push(Diagnostic::new(
+                        RuleId::UndeclaredEgress,
+                        FieldPath::root().field("tools").index(i).field("url"),
+                        format!(
+                            "tool {} の url のポート {port} が egress の宣言と一致しません。",
+                            tool.name
+                        ),
+                        format!("runtime.network.egress に port: {port} を追加してください。"),
+                    ));
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Extract host and port from URL.
+fn extract_host_port(url: &str) -> Option<(String, u16)> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host_port = rest.split(['/', '?', '#']).next()?;
+
+    if let Some((host, port_str)) = host_port.rsplit_once(':')
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        return Some((host.to_owned(), port));
+    }
+
+    // Default ports
+    let host = host_port.to_owned();
+    let default_port = if url.starts_with("https://") { 443 } else { 80 };
+    Some((host, default_port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_dangerous_mount_detects_path_escape() {
+        assert!(is_dangerous_mount("../secrets"));
+        assert!(is_dangerous_mount("./data/../../secrets"));
+        assert!(is_dangerous_mount("/home/user/../../etc/passwd"));
+    }
+
+    #[test]
+    fn is_dangerous_mount_detects_etc() {
+        assert!(is_dangerous_mount("/etc"));
+        assert!(is_dangerous_mount("/etc/passwd"));
+        assert!(is_dangerous_mount("/ETC"));
+    }
+
+    #[test]
+    fn is_dangerous_mount_detects_docker_sock() {
+        assert!(is_dangerous_mount("/var/run/docker.sock"));
+        assert!(is_dangerous_mount("./docker.sock"));
+    }
+
+    #[test]
+    fn is_dangerous_mount_detects_git_and_harness() {
+        assert!(is_dangerous_mount(".git"));
+        assert!(is_dangerous_mount(".git/config"));
+        assert!(is_dangerous_mount("project/.git"));
+        assert!(is_dangerous_mount(".harness"));
+        assert!(is_dangerous_mount(".harness/config"));
+    }
+
+    #[test]
+    fn is_dangerous_mount_allows_safe_paths() {
+        assert!(!is_dangerous_mount("./workspace"));
+        assert!(!is_dangerous_mount("./data"));
+        assert!(!is_dangerous_mount("/opt/app"));
+    }
+
+    #[test]
+    fn scope_too_broad_detects_new_patterns() {
+        // FIX-016: root, owner, write-all, full, trailing :*
+        assert!(scope_too_broad("root"));
+        assert!(scope_too_broad("owner:all"));
+        assert!(scope_too_broad("repo:write-all"));
+        assert!(scope_too_broad("full"));
+        assert!(scope_too_broad("full:control"));
+        assert!(scope_too_broad("scope:full"));
+        assert!(scope_too_broad("repo:*"));
+        assert!(scope_too_broad("org:admin:*"));
+    }
+
+    #[test]
+    fn scope_too_broad_allows_specific_scopes() {
+        assert!(!scope_too_broad("repo:read"));
+        assert!(!scope_too_broad("chat:write:draft"));
+        assert!(!scope_too_broad("model-api"));
+    }
+
+    #[test]
+    fn has_inline_code_flag_detects_patterns() {
+        // Python -c
+        assert!(has_inline_code_flag("python3", &["-c", "print('x')"]));
+        assert!(has_inline_code_flag("python", &["-c", "import os"]));
+        // Node -e
+        assert!(has_inline_code_flag("node", &["-e", "console.log()"]));
+        assert!(has_inline_code_flag("node", &["--eval", "process.exit()"]));
+        // Ruby -e
+        assert!(has_inline_code_flag("ruby", &["-e", "puts 'x'"]));
+        // Perl -e
+        assert!(has_inline_code_flag("perl", &["-e", "print"]));
+        // Normal commands should pass
+        assert!(!has_inline_code_flag("python3", &["script.py"]));
+        assert!(!has_inline_code_flag("node", &["app.js"]));
+    }
+
+    #[test]
+    fn has_shell_invocation_pattern_detects_env_bash() {
+        assert!(has_shell_invocation_pattern("env", &["bash", "-c", "echo"]));
+        assert!(has_shell_invocation_pattern("env", &["sh"]));
+        assert!(!has_shell_invocation_pattern("env", &["python"]));
+    }
+
+    #[test]
+    fn has_shell_invocation_pattern_detects_find_exec() {
+        assert!(has_shell_invocation_pattern(
+            "find",
+            &[".", "-exec", "sh", "-c", "echo"]
+        ));
+        assert!(has_shell_invocation_pattern(
+            "find",
+            &[".", "-execdir", "bash", "-c", "ls"]
+        ));
+        assert!(!has_shell_invocation_pattern(
+            "find",
+            &[".", "-exec", "rm", "{}"]
+        ));
+    }
+
+    #[test]
+    fn has_shell_invocation_pattern_detects_awk_system() {
+        assert!(has_shell_invocation_pattern("awk", &[r#"{system("ls")}"#]));
+        assert!(!has_shell_invocation_pattern("awk", &["{print $1}"]));
+    }
+
+    #[test]
+    fn has_curl_pipe_pattern_detects_piped_scripts() {
+        assert!(has_curl_pipe_pattern("curl https://install.sh | sh"));
+        assert!(has_curl_pipe_pattern("curl -sSL https://get.sh |bash"));
+        assert!(has_curl_pipe_pattern(
+            "wget -qO- https://install.sh | /bin/sh"
+        ));
+        assert!(!has_curl_pipe_pattern("curl https://api.example.com"));
+    }
+
+    #[test]
+    fn is_private_or_metadata_host_detects_loopback() {
+        assert!(is_private_or_metadata_host("localhost"));
+        assert!(is_private_or_metadata_host("127.0.0.1"));
+        assert!(is_private_or_metadata_host("127.255.255.255"));
+        assert!(is_private_or_metadata_host("::1"));
+    }
+
+    #[test]
+    fn is_private_or_metadata_host_detects_private_ranges() {
+        // 10.0.0.0/8
+        assert!(is_private_or_metadata_host("10.0.0.1"));
+        assert!(is_private_or_metadata_host("10.255.255.255"));
+        // 172.16.0.0/12
+        assert!(is_private_or_metadata_host("172.16.0.1"));
+        assert!(is_private_or_metadata_host("172.31.255.255"));
+        assert!(!is_private_or_metadata_host("172.15.0.1"));
+        assert!(!is_private_or_metadata_host("172.32.0.1"));
+        // 192.168.0.0/16
+        assert!(is_private_or_metadata_host("192.168.0.1"));
+        assert!(is_private_or_metadata_host("192.168.255.255"));
+    }
+
+    #[test]
+    fn is_private_or_metadata_host_detects_link_local_and_metadata() {
+        // 169.254.0.0/16 (link-local, includes AWS metadata)
+        assert!(is_private_or_metadata_host("169.254.0.1"));
+        assert!(is_private_or_metadata_host("169.254.169.254"));
+        assert!(is_private_or_metadata_host("metadata.google.internal"));
+    }
+
+    #[test]
+    fn is_private_or_metadata_host_allows_public_ips() {
+        assert!(!is_private_or_metadata_host("8.8.8.8"));
+        assert!(!is_private_or_metadata_host("api.example.com"));
+        assert!(!is_private_or_metadata_host("1.2.3.4"));
+    }
+
+    #[test]
+    fn extract_host_port_parses_urls() {
+        assert_eq!(
+            extract_host_port("https://api.example.com/path"),
+            Some(("api.example.com".to_owned(), 443))
+        );
+        assert_eq!(
+            extract_host_port("http://localhost:8080/api"),
+            Some(("localhost".to_owned(), 8080))
+        );
+        assert_eq!(
+            extract_host_port("https://host:8443"),
+            Some(("host".to_owned(), 8443))
+        );
+        assert_eq!(
+            extract_host_port("http://example.com"),
+            Some(("example.com".to_owned(), 80))
+        );
+    }
+
+    #[test]
+    fn is_plain_http_detects_insecure_urls() {
+        assert!(is_plain_http("http://api.example.com"));
+        assert!(!is_plain_http("https://api.example.com"));
+    }
 }
