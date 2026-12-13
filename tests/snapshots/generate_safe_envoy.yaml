@@ -26,30 +26,38 @@ static_resources:
                     - name: egress
                       domains: ["*"]
                       routes:
-            - match:
-                prefix: "/"
-                headers:
-                  - name: ":authority"
-                    string_match:
-                      exact: "api.anthropic.com"
-              route:
-                cluster: egress_0
-              # kekkai: inject Authorization from Envoy env KEKKAI_CRED_ANTHROPIC_API_KEY at apply (value never written to disk)
-            - match:
-                prefix: "/"
-                headers:
-                  - name: ":authority"
-                    string_match:
-                      exact: "slack.com"
-              route:
-                cluster: egress_1
-              # kekkai: inject Authorization from Envoy env KEKKAI_CRED_SLACK_BOT_TOKEN at apply (value never written to disk)
-            - match:
-                prefix: "/"
-              direct_response:
-                status: 403
-                body:
-                  inline_string: "kekkai: host not in egress allow list"
+                        - match:
+                            prefix: "/"
+                            headers:
+                              - name: ":authority"
+                                string_match:
+                                  exact: "api.anthropic.com"
+                          route:
+                            cluster: egress_0
+                          request_headers_to_add:
+                            - header:
+                                key: Authorization
+                                value: "Bearer %ENVIRONMENT(KEKKAI_CRED_ANTHROPIC_API_KEY)%"
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - match:
+                            prefix: "/"
+                            headers:
+                              - name: ":authority"
+                                string_match:
+                                  exact: "slack.com"
+                          route:
+                            cluster: egress_1
+                          request_headers_to_add:
+                            - header:
+                                key: Authorization
+                                value: "Bearer %ENVIRONMENT(KEKKAI_CRED_SLACK_BOT_TOKEN)%"
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - match:
+                            prefix: "/"
+                          direct_response:
+                            status: 403
+                            body:
+                              inline_string: "kekkai: host not in egress allow list"
                 http_filters:
                   - name: envoy.filters.http.router
                     typed_config:

@@ -45,14 +45,20 @@ services:
       - ALL
     networks:
       - internal
+      - external
     volumes:
       - type: bind
         source: ./egress-proxy.yaml
         target: /etc/envoy/envoy.yaml
         read_only: true
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml"]
+    environment:
+      KEKKAI_CRED_ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      KEKKAI_CRED_SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
 
 networks:
   internal:
     driver: bridge
     internal: true
+  external:
+    driver: bridge
