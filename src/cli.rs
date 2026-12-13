@@ -2,9 +2,11 @@
 
 use clap::{CommandFactory as _, Parser, Subcommand};
 
+use crate::names;
+
 /// Generate and inspect a default-deny sandbox for AI agents from a declarative manifest.
 #[derive(Debug, Parser)]
-#[command(name = "kekkai", version, arg_required_else_help = true)]
+#[command(name = names::COMMAND, version, arg_required_else_help = true)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
