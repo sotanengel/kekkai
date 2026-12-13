@@ -25,6 +25,14 @@ pub struct Options {
     pub file: Option<PathBuf>,
     /// Skip interactive approval (CI). Checks still run.
     pub auto_approve: bool,
+    /// Use a saved plan instead of computing one.
+    pub plan: Option<PathBuf>,
+    /// Backend to use (docker only for MVP).
+    pub backend: String,
+    /// Whether stdin is a terminal.
+    pub stdin_is_terminal: bool,
+    /// Whether stdout is a terminal.
+    pub stdout_is_terminal: bool,
 }
 
 /// Outcome of apply.
@@ -47,6 +55,10 @@ pub enum Outcome {
         /// Suites that are still missing.
         missing: Vec<&'static str>,
     },
+    /// User declined confirmation prompt.
+    Declined,
+    /// Non-TTY requires --auto-approve (FIX-019).
+    RequiresAutoApprove,
     /// Schema invalid.
     Invalid(SchemaError),
     /// Manifest unreadable.
@@ -79,7 +91,10 @@ impl Report {
     pub fn exit(&self) -> Exit {
         match &self.outcome {
             Outcome::Applied { .. } => Exit::Success,
-            Outcome::CheckFailed { .. } | Outcome::VerifyRequired { .. } => Exit::Failure,
+            Outcome::CheckFailed { .. }
+            | Outcome::VerifyRequired { .. }
+            | Outcome::Declined
+            | Outcome::RequiresAutoApprove => Exit::Failure,
             Outcome::Invalid(_)
             | Outcome::Unloadable(_)
             | Outcome::BadState(_)
@@ -91,7 +106,6 @@ impl Report {
 /// Runs apply.
 #[must_use]
 pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
-    let _ = options.auto_approve;
     let loaded = match load_for_apply(options, cwd) {
         Ok(loaded) => loaded,
         Err(report) => return report,
@@ -105,13 +119,51 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
         };
     }
     if let Some(missing) = missing_verify_suites(&loaded) {
+        // FIX-019: Permission increase gate cannot be bypassed by --auto-approve
         return Report {
             file: Some(loaded.shown),
             hash: Some(loaded.hash),
             outcome: Outcome::VerifyRequired { missing },
         };
     }
+
+    // FIX-019: Confirmation prompt logic
+    if !options.auto_approve {
+        // Non-TTY: require --auto-approve
+        if !options.stdin_is_terminal || !options.stdout_is_terminal {
+            return Report {
+                file: Some(loaded.shown),
+                hash: Some(loaded.hash),
+                outcome: Outcome::RequiresAutoApprove,
+            };
+        }
+        // TTY: show confirmation prompt
+        if !confirm_apply() {
+            return Report {
+                file: Some(loaded.shown),
+                hash: Some(loaded.hash),
+                outcome: Outcome::Declined,
+            };
+        }
+    }
+
     write_release(loaded)
+}
+
+/// Prompts the user for confirmation. Returns true if they confirm.
+fn confirm_apply() -> bool {
+    use std::io::{BufRead, Write};
+
+    eprint!("適用を実行しますか？ [y/N]: ");
+    let _ = io::stderr().flush();
+
+    let stdin = io::stdin();
+    let mut line = String::new();
+    if stdin.lock().read_line(&mut line).is_err() {
+        return false;
+    }
+    let answer = line.trim().to_lowercase();
+    answer == "y" || answer == "yes"
 }
 
 fn missing_verify_suites(loaded: &Loaded) -> Option<Vec<&'static str>> {
@@ -348,6 +400,7 @@ mod tests {
         let init = crate::commands::init::run(
             &crate::commands::init::Options {
                 dir: Some(dir.clone()),
+                ..crate::commands::init::Options::default()
             },
             &Ok(dir.clone()),
         );
@@ -372,6 +425,9 @@ mod tests {
             &Options {
                 file: Some(dir.join(names::MANIFEST_FILE)),
                 auto_approve: true,
+                stdin_is_terminal: true,
+                stdout_is_terminal: true,
+                ..Options::default()
             },
             &Ok(dir.clone()),
         );
@@ -388,6 +444,40 @@ mod tests {
         assert!(release_dir.join("egress-proxy.yaml").is_file());
         assert!(release_dir.join("policy.json").is_file());
         assert!(dir.join(names::STATE_DIR).join("state.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_tty_requires_auto_approve() {
+        let dir = temp_init();
+        // Need to run verify first to clear the permission gate
+        let verify = crate::commands::verify::run(
+            &crate::commands::verify::Options {
+                file: Some(dir.join(names::MANIFEST_FILE)),
+                suite: crate::verify::Suite::All,
+                skip_eval: false,
+                against_plan: None,
+            },
+            &Ok(dir.clone()),
+        );
+        assert_eq!(verify.exit(), Exit::Success, "{:?}", verify.outcome);
+
+        let report = run(
+            &Options {
+                file: Some(dir.join(names::MANIFEST_FILE)),
+                auto_approve: false,
+                stdin_is_terminal: false,
+                stdout_is_terminal: false,
+                ..Options::default()
+            },
+            &Ok(dir.clone()),
+        );
+        assert!(
+            matches!(report.outcome, Outcome::RequiresAutoApprove),
+            "Expected RequiresAutoApprove but got {:?}",
+            report.outcome
+        );
+        assert_eq!(report.exit(), Exit::Failure);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

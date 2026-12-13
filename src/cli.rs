@@ -106,6 +106,20 @@ pub enum Command {
         /// Target directory (default: current working directory).
         #[arg(value_name = "DIR", help = "生成先ディレクトリ（省略時はカレント）")]
         dir: Option<PathBuf>,
+        /// Overwrite harness.yaml if it exists (preserves .harness/state.json).
+        #[arg(long, help = "既存の harness.yaml を上書きする（state.json は保持）")]
+        force: bool,
+        /// Set metadata.name in the generated manifest.
+        #[arg(long, value_name = "NAME", help = "生成する宣言の metadata.name")]
+        name: Option<String>,
+        /// Backend to use (docker only for MVP).
+        #[arg(
+            long,
+            value_name = "BACKEND",
+            default_value = "docker",
+            help = "使用するバックエンド（MVP は docker のみ）"
+        )]
+        backend: String,
     },
     /// Diffs the declaration against last-applied and runs checks.
     #[command(about = "差分と権限検査の結果を表示する")]
@@ -126,6 +140,17 @@ pub enum Command {
         /// Skip interactive approval (still runs checks).
         #[arg(long, help = "確認プロンプトを省略する（CI用。検査は行う）")]
         auto_approve: bool,
+        /// Use a saved plan instead of computing one.
+        #[arg(long, value_name = "PATH", help = "保存済み plan を使用する")]
+        plan: Option<PathBuf>,
+        /// Backend to use (docker only for MVP).
+        #[arg(
+            long,
+            value_name = "BACKEND",
+            default_value = "docker",
+            help = "使用するバックエンド（MVP は docker のみ）"
+        )]
+        backend: String,
     },
     /// Shows last-applied version and drift notes.
     #[command(about = "適用版とdriftを表示する")]

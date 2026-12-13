@@ -61,6 +61,22 @@ pub fn apply(report: &crate::commands::apply::Report, options: Options) -> Rende
             ),
             ..Rendered::default()
         },
+        // FIX-019: User declined confirmation
+        Outcome::Declined => Rendered {
+            stderr: format!(
+                "{}: 適用がキャンセルされました。\n",
+                paint("apply中止", YELLOW, options.color.stderr)
+            ),
+            ..Rendered::default()
+        },
+        // FIX-019: Non-TTY requires --auto-approve
+        Outcome::RequiresAutoApprove => Rendered {
+            stderr: format!(
+                "{}: 非対話モードでは --auto-approve が必要です。\n",
+                paint("apply失敗", RED, options.color.stderr)
+            ),
+            ..Rendered::default()
+        },
         Outcome::Invalid(err) => Rendered {
             stderr: format!(
                 "{}: スキーマ違反のため適用できません。\n{}\n",

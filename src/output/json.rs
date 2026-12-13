@@ -347,6 +347,532 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
     })
 }
 
+// --- FIX-009: JSON output for init, verify, status, apply, rollback ---
+
+#[derive(Debug, Serialize)]
+struct InitDocument {
+    schema_version: u32,
+    command: &'static str,
+    status: Status,
+    root: Option<String>,
+    created: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<InitErrorDetail>,
+}
+
+#[derive(Debug, Serialize)]
+struct InitErrorDetail {
+    kind: &'static str,
+    message: String,
+    fix: String,
+}
+
+/// Renders an `init` report as JSON.
+#[must_use]
+pub fn init(report: &crate::commands::init::Report, options: Options) -> Rendered {
+    use crate::commands::init::Outcome;
+
+    let (status, root, created, error) = match &report.outcome {
+        Outcome::Created { root, created } => (
+            Status::Pass,
+            Some(root.display().to_string()),
+            created.clone(),
+            None,
+        ),
+        Outcome::Conflict { message, fix } => (
+            Status::Fail,
+            None,
+            Vec::new(),
+            Some(InitErrorDetail {
+                kind: "conflict",
+                message: message.clone(),
+                fix: fix.clone(),
+            }),
+        ),
+        Outcome::Unloadable(err) => (
+            Status::Error,
+            None,
+            Vec::new(),
+            Some(InitErrorDetail {
+                kind: err.kind(),
+                message: err.to_string(),
+                fix: err.fix(),
+            }),
+        ),
+        Outcome::Io { path, err } => (
+            Status::Error,
+            None,
+            Vec::new(),
+            Some(InitErrorDetail {
+                kind: "io",
+                message: format!("{}: {}", path.display(), err),
+                fix: "書き込み権限を確認してください。".to_owned(),
+            }),
+        ),
+    };
+
+    if status == Status::Pass && options.verbosity == Verbosity::Quiet {
+        return Rendered::default();
+    }
+
+    document(&InitDocument {
+        schema_version: SCHEMA_VERSION,
+        command: "init",
+        status,
+        root,
+        created,
+        error,
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct StatusDocument {
+    schema_version: u32,
+    command: &'static str,
+    status: Status,
+    version: Option<u32>,
+    manifest_hash: Option<String>,
+    actual: &'static str,
+    drift: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<StatusErrorDetail>,
+}
+
+#[derive(Debug, Serialize)]
+struct StatusErrorDetail {
+    kind: &'static str,
+    message: String,
+    fix: String,
+}
+
+/// Renders a `status` report as JSON.
+#[must_use]
+pub fn status(report: &crate::commands::status::Report, options: Options) -> Rendered {
+    use crate::backend::Actual;
+    use crate::commands::status::Outcome;
+    use crate::state::DriftStatus;
+
+    let (status, version, manifest_hash, actual, drift, error) = match &report.outcome {
+        Outcome::Ready {
+            version,
+            manifest_hash,
+            actual,
+            drift_status,
+        } => {
+            let actual_str = match actual {
+                Actual::NotApplied => "not_applied",
+                Actual::InSync => "in_sync",
+                Actual::Drift { .. } => "drift",
+            };
+            let mut drift_notes: Vec<String> = match actual {
+                Actual::Drift { notes } => notes.clone(),
+                _ => Vec::new(),
+            };
+            match drift_status {
+                DriftStatus::InSync | DriftStatus::Unknown => {}
+                DriftStatus::ReleaseMissing { version: v } => {
+                    drift_notes.push(format!("リリースディレクトリ v{v} が見つかりません"));
+                }
+                DriftStatus::Drifted { notes } => {
+                    drift_notes.extend(notes.iter().cloned());
+                }
+            }
+            (
+                Status::Pass,
+                *version,
+                manifest_hash.clone(),
+                actual_str,
+                drift_notes,
+                None,
+            )
+        }
+        Outcome::Unloadable(err) => (
+            Status::Error,
+            None,
+            None,
+            "unknown",
+            Vec::new(),
+            Some(StatusErrorDetail {
+                kind: err.kind(),
+                message: err.to_string(),
+                fix: err.fix(),
+            }),
+        ),
+        Outcome::BadState(err) => (
+            Status::Error,
+            None,
+            None,
+            "unknown",
+            Vec::new(),
+            Some(StatusErrorDetail {
+                kind: "bad_state",
+                message: err.to_string(),
+                fix: ".harness/state.json を直すか、削除してください。".to_owned(),
+            }),
+        ),
+    };
+
+    if status == Status::Pass && options.verbosity == Verbosity::Quiet {
+        return Rendered::default();
+    }
+
+    document(&StatusDocument {
+        schema_version: SCHEMA_VERSION,
+        command: "status",
+        status,
+        version,
+        manifest_hash,
+        actual,
+        drift,
+        error,
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct ApplyDocument {
+    schema_version: u32,
+    command: &'static str,
+    manifest: Option<String>,
+    manifest_hash: Option<ManifestHash>,
+    status: Status,
+    version: Option<u32>,
+    release_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<ApplyErrorDetail>,
+}
+
+#[derive(Debug, Serialize)]
+struct ApplyErrorDetail {
+    kind: &'static str,
+    message: String,
+    fix: String,
+}
+
+/// Renders an `apply` report as JSON.
+#[must_use]
+#[allow(clippy::too_many_lines)] // Maps each outcome variant; splitting would obscure the structure.
+pub fn apply(report: &crate::commands::apply::Report, options: Options) -> Rendered {
+    use crate::commands::apply::Outcome;
+
+    let (status, version, release_dir, error) = match &report.outcome {
+        Outcome::Applied {
+            version,
+            release_dir,
+        } => (
+            Status::Pass,
+            Some(*version),
+            Some(release_dir.display().to_string()),
+            None,
+        ),
+        Outcome::CheckFailed { errors } => (
+            Status::Fail,
+            None,
+            None,
+            Some(ApplyErrorDetail {
+                kind: "check_failed",
+                message: format!("検査エラーが {errors} 件あります"),
+                fix: "kekkai plan で問題を確認してください。".to_owned(),
+            }),
+        ),
+        Outcome::VerifyRequired { missing } => (
+            Status::Fail,
+            None,
+            None,
+            Some(ApplyErrorDetail {
+                kind: "verify_required",
+                message: format!("権限変更のため検証が必要です: {}", missing.join(", ")),
+                fix: "kekkai verify を実行してください。".to_owned(),
+            }),
+        ),
+        Outcome::Declined => (
+            Status::Fail,
+            None,
+            None,
+            Some(ApplyErrorDetail {
+                kind: "declined",
+                message: "適用がキャンセルされました".to_owned(),
+                fix: "再度 apply を実行してください。".to_owned(),
+            }),
+        ),
+        Outcome::RequiresAutoApprove => (
+            Status::Fail,
+            None,
+            None,
+            Some(ApplyErrorDetail {
+                kind: "requires_auto_approve",
+                message: "非対話モードでは --auto-approve が必要です".to_owned(),
+                fix: "--auto-approve を追加してください。".to_owned(),
+            }),
+        ),
+        Outcome::Invalid(err) => (
+            Status::Invalid,
+            None,
+            None,
+            Some(ApplyErrorDetail {
+                kind: err.kind.as_str(),
+                message: err.reason.clone(),
+                fix: err.fix.clone(),
+            }),
+        ),
+        Outcome::Unloadable(err) => (
+            Status::Error,
+            None,
+            None,
+            Some(ApplyErrorDetail {
+                kind: err.kind(),
+                message: err.to_string(),
+                fix: err.fix(),
+            }),
+        ),
+        Outcome::BadState(err) => (
+            Status::Error,
+            None,
+            None,
+            Some(ApplyErrorDetail {
+                kind: "bad_state",
+                message: err.to_string(),
+                fix: ".harness/state.json を直すか、削除してください。".to_owned(),
+            }),
+        ),
+        Outcome::Io { path, err } => (
+            Status::Error,
+            None,
+            None,
+            Some(ApplyErrorDetail {
+                kind: "io",
+                message: format!("{}: {}", path.display(), err),
+                fix: "書き込み権限を確認してください。".to_owned(),
+            }),
+        ),
+    };
+
+    if status == Status::Pass && options.verbosity == Verbosity::Quiet {
+        return Rendered::default();
+    }
+
+    document(&ApplyDocument {
+        schema_version: SCHEMA_VERSION,
+        command: "apply",
+        manifest: report.file.as_ref().map(|f| f.display().to_string()),
+        manifest_hash: report.hash,
+        status,
+        version,
+        release_dir,
+        error,
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct RollbackDocument {
+    schema_version: u32,
+    command: &'static str,
+    manifest: Option<String>,
+    status: Status,
+    new_version: Option<u32>,
+    from_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<RollbackErrorDetail>,
+}
+
+#[derive(Debug, Serialize)]
+struct RollbackErrorDetail {
+    kind: &'static str,
+    message: String,
+    fix: String,
+}
+
+/// Renders a `rollback` report as JSON.
+#[must_use]
+pub fn rollback(report: &crate::commands::rollback::Report, options: Options) -> Rendered {
+    use crate::commands::rollback::Outcome;
+
+    let (status, new_version, from_version, error) = match &report.outcome {
+        Outcome::RolledBack {
+            new_version,
+            from_version,
+        } => (Status::Pass, Some(*new_version), Some(*from_version), None),
+        Outcome::NothingToDo { message } => (
+            Status::Fail,
+            None,
+            None,
+            Some(RollbackErrorDetail {
+                kind: "nothing_to_do",
+                message: message.clone(),
+                fix: "適用済みの版を確認してください。".to_owned(),
+            }),
+        ),
+        Outcome::Unloadable(err) => (
+            Status::Error,
+            None,
+            None,
+            Some(RollbackErrorDetail {
+                kind: err.kind(),
+                message: err.to_string(),
+                fix: err.fix(),
+            }),
+        ),
+        Outcome::BadState(err) => (
+            Status::Error,
+            None,
+            None,
+            Some(RollbackErrorDetail {
+                kind: "bad_state",
+                message: err.to_string(),
+                fix: ".harness/state.json を直すか、削除してください。".to_owned(),
+            }),
+        ),
+    };
+
+    if status == Status::Pass && options.verbosity == Verbosity::Quiet {
+        return Rendered::default();
+    }
+
+    document(&RollbackDocument {
+        schema_version: SCHEMA_VERSION,
+        command: "rollback",
+        manifest: report.file.as_ref().map(|f| f.display().to_string()),
+        status,
+        new_version,
+        from_version,
+        error,
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct VerifyDocument {
+    schema_version: u32,
+    command: &'static str,
+    manifest: Option<String>,
+    manifest_hash: Option<ManifestHash>,
+    status: Status,
+    policy_cases: usize,
+    injection_cases: usize,
+    eval_ran: bool,
+    failures: Vec<VerifyFailureOut>,
+    log_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<VerifyErrorDetail>,
+}
+
+#[derive(Debug, Serialize)]
+struct VerifyFailureOut {
+    suite: String,
+    case: String,
+    message: String,
+}
+
+#[derive(Debug, Serialize)]
+struct VerifyErrorDetail {
+    kind: &'static str,
+    message: String,
+    fix: String,
+}
+
+/// Renders a `verify` report as JSON.
+#[must_use]
+pub fn verify(report: &crate::commands::verify::Report, options: Options) -> Rendered {
+    use crate::commands::verify::Outcome;
+
+    let (status, policy_cases, injection_cases, eval_ran, failures, log_path, error) =
+        match &report.outcome {
+            Outcome::Done { result, log_path } => {
+                let failures: Vec<VerifyFailureOut> = result
+                    .failures
+                    .iter()
+                    .map(|f| VerifyFailureOut {
+                        suite: f.suite.clone(),
+                        case: f.case.clone(),
+                        message: f.message.clone(),
+                    })
+                    .collect();
+                let status = if result.passed() {
+                    Status::Pass
+                } else {
+                    Status::Fail
+                };
+                (
+                    status,
+                    result.policy_cases,
+                    result.injection_cases,
+                    result.eval_ran,
+                    failures,
+                    log_path.as_ref().map(|p| p.display().to_string()),
+                    None,
+                )
+            }
+            Outcome::Invalid(err) => (
+                Status::Invalid,
+                0,
+                0,
+                false,
+                Vec::new(),
+                None,
+                Some(VerifyErrorDetail {
+                    kind: err.kind.as_str(),
+                    message: err.reason.clone(),
+                    fix: err.fix.clone(),
+                }),
+            ),
+            Outcome::Unloadable(err) => (
+                Status::Error,
+                0,
+                0,
+                false,
+                Vec::new(),
+                None,
+                Some(VerifyErrorDetail {
+                    kind: err.kind(),
+                    message: err.to_string(),
+                    fix: err.fix(),
+                }),
+            ),
+            Outcome::BadPlan { path, message } => (
+                Status::Error,
+                0,
+                0,
+                false,
+                Vec::new(),
+                None,
+                Some(VerifyErrorDetail {
+                    kind: "bad_plan",
+                    message: format!("{}: {}", path.display(), message),
+                    fix: "正しい plan JSON を指定してください。".to_owned(),
+                }),
+            ),
+            Outcome::Io { path, err } => (
+                Status::Error,
+                0,
+                0,
+                false,
+                Vec::new(),
+                None,
+                Some(VerifyErrorDetail {
+                    kind: "io",
+                    message: format!("{}: {}", path.display(), err),
+                    fix: "ファイルの権限を確認してください。".to_owned(),
+                }),
+            ),
+        };
+
+    if status == Status::Pass && options.verbosity == Verbosity::Quiet {
+        return Rendered::default();
+    }
+
+    document(&VerifyDocument {
+        schema_version: SCHEMA_VERSION,
+        command: "verify",
+        manifest: report.file.as_ref().map(|f| f.display().to_string()),
+        manifest_hash: report.hash,
+        status,
+        policy_cases,
+        injection_cases,
+        eval_ran,
+        failures,
+        log_path,
+        error,
+    })
+}
+
 /// Compact JSON that also escapes the control characters JSON allows raw
 /// (DEL and the C1 range), so that output shown on a terminal cannot carry
 /// terminal control sequences.
