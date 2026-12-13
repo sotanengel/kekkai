@@ -1,0 +1,35 @@
+$ kekkai validate
+exit: 1
+--- stdout ---
+--- stderr ---
+宣言: harness.yaml (sha256:83d9704214d9...)
+
+検査エラー:
+  [HARNESS-E009] 宣言内の名前参照が解決できません
+    場所: model.credential (harness.yaml:11:3)
+    理由: model.credential が credential anthropic-key を参照していますが、credentials にその名前の宣言がありません。宣言済みの credential: anthropic-api-key, slack-bot-token。
+    修正: anthropic-api-key の書き間違いであれば、model の credential: anthropic-api-key と書き換えてください。別の credential を使う場合は、credentials の要素として次を追加してください:
+            - name: anthropic-key
+              source: env
+              env: ANTHROPIC_KEY
+              scope: model-api
+              lifetime: short-lived
+              max_ttl: 1h
+
+  [HARNESS-E009] 宣言内の名前参照が解決できません
+    場所: runtime.network.egress[1].purpose (harness.yaml:35:9)
+    理由: runtime.network.egress[1]（slack.com:443）の purpose が tool:slak-draft を指していますが、tools にその名前の tool は宣言されていません。宣言済みの tool: doc-search, slack-draft。
+    修正: slack-draft の書き間違いであれば、purpose: tool:slack-draft と書き換えてください。この接続先が不要なら runtime.network.egress[1] を削除してください。
+
+  [HARNESS-E009] 宣言内の名前参照が解決できません
+    場所: tools[doc-search].credentials[0] (harness.yaml:47:19)
+    理由: tool doc-search の credentials[0] が credential github-pat を参照していますが、credentials にその名前の宣言がありません。宣言済みの credential: anthropic-api-key, slack-bot-token。
+    修正: tool doc-search に github-pat が不要なら credentials: [] と書き換えてください。必要なら、credentials の要素として次を追加してください:
+            - name: github-pat
+              source: env
+              env: GITHUB_PAT
+              scope: <このtoolに必要な最小のスコープ>
+              lifetime: short-lived
+              max_ttl: 1h
+
+validate失敗: エラー 3、警告 0。

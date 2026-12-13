@@ -44,4 +44,7 @@ pub struct Rendered {
     pub stdout: String,
     /// What goes to stderr.
     pub stderr: String,
+    /// Whether rendering itself failed, so that the command must not report
+    /// success whatever its outcome was.
+    pub failed: bool,
 }

@@ -2,6 +2,7 @@
 
 pub mod decode;
 pub mod error;
+pub mod hash;
 pub mod interpolation;
 pub mod model;
 pub mod path;

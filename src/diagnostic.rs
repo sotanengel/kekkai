@@ -206,6 +206,9 @@ pub struct Diagnostic {
     pub severity: Severity,
     /// The field at fault, in the canonical indexed form.
     pub path: FieldPath,
+    /// Other fields the finding involves, such as the second tool of a
+    /// pair; none for most rules.
+    pub related: Vec<FieldPath>,
     /// Why it is a problem, naming the offending value.
     pub message: String,
     /// A concrete rewrite of the manifest.
@@ -225,9 +228,16 @@ impl Diagnostic {
             rule,
             severity: rule.severity(),
             path,
+            related: Vec::new(),
             message: message.into(),
             fix: fix.into(),
         }
+    }
+
+    /// The same diagnostic, also involving `related` fields.
+    #[must_use]
+    pub fn with_related(self, _related: impl IntoIterator<Item = FieldPath>) -> Self {
+        self
     }
 }
 
@@ -235,7 +245,8 @@ impl Diagnostic {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{RuleId, Severity};
+    use super::{Diagnostic, RuleId, Severity};
+    use crate::manifest::path::FieldPath;
 
     #[test]
     fn ids_have_the_harness_prefix() {
@@ -290,5 +301,20 @@ mod tests {
     fn severity_spelling_matches_json_output() {
         assert_eq!(Severity::Error.as_str(), "error");
         assert_eq!(Severity::Warning.as_str(), "warning");
+    }
+
+    #[test]
+    fn a_diagnostic_can_involve_more_than_one_field() {
+        let tools = FieldPath::root().field("tools");
+        let plain = Diagnostic::new(
+            RuleId::UntrustedReaderWithExternalSender,
+            tools.index(0).field("input_trust"),
+            "m",
+            "f",
+        );
+        assert!(plain.related.is_empty());
+        let paired = plain.with_related([tools.index(1)]);
+        assert_eq!(paired.path, tools.index(0).field("input_trust"));
+        assert_eq!(paired.related, [tools.index(1)]);
     }
 }

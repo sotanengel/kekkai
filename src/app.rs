@@ -71,7 +71,7 @@ where
                 Format::Human if options.verbosity == Verbosity::Quiet => Rendered::default(),
                 Format::Human => Rendered {
                     stdout: cli::version_line(),
-                    stderr: String::new(),
+                    ..Rendered::default()
                 },
                 Format::Json => json::version(options),
             };
@@ -132,4 +132,29 @@ fn report_stdout_failure(err: &io::Error, stderr: &mut dyn Write) -> Exit {
         names::COMMAND
     );
     Exit::Failure
+}
+
+#[cfg(test)]
+mod tests {
+    use super::emit;
+    use crate::exit_code::Exit;
+    use crate::output::Rendered;
+
+    #[test]
+    fn a_failed_rendering_never_reports_success() {
+        let rendered = Rendered {
+            stdout: String::new(),
+            stderr: "kekkai: JSON を生成できませんでした\n".to_owned(),
+            failed: true,
+        };
+        for (outcome, expected) in [
+            (Exit::Success, Exit::Failure),
+            (Exit::Failure, Exit::Failure),
+            (Exit::Usage, Exit::Usage),
+        ] {
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            assert_eq!(emit(&rendered, outcome, &mut stdout, &mut stderr), expected);
+            assert_eq!(String::from_utf8(stderr).unwrap(), rendered.stderr);
+        }
+    }
 }

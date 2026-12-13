@@ -139,7 +139,7 @@ fn section(findings: &[Finding], severity: Severity, file: &str, color: bool) ->
             "  {} {}\n    場所: {}\n    理由: {}\n    修正: {}\n\n",
             paint(&format!("[{}]", diagnostic.rule), code, color),
             diagnostic.rule.title(),
-            place(&diagnostic.path, file, finding.location),
+            place(&diagnostic.path, file, finding.place.location),
             indent(&diagnostic.message, CONTINUATION),
             indent(&diagnostic.fix, CONTINUATION),
         );
@@ -188,8 +188,12 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::validate;
-    use crate::commands::validate::{Outcome, Report, validate_bytes};
+    use crate::commands::validate::{Finding, Outcome, Place, Report, validate_bytes};
+    use crate::diagnostic::{Diagnostic, RuleId};
     use crate::load::LoadError;
+    use crate::manifest::error::Location;
+    use crate::manifest::hash::ManifestHash;
+    use crate::manifest::path::FieldPath;
     use crate::output::{Color, Options, Rendered, Verbosity};
 
     const SAFE: &str = include_str!("../../tests/fixtures/safe.yaml");
@@ -203,13 +207,13 @@ mod tests {
     }
 
     #[test]
-    fn success_is_one_line_naming_the_file() {
+    fn success_goes_to_stdout_and_starts_with_the_file_and_its_hash() {
         let out = render(SAFE, Options::default());
         assert_eq!(out.stderr, "");
-        assert_eq!(out.stdout.lines().count(), 1, "{}", out.stdout);
-        assert!(out.stdout.ends_with('\n'), "{}", out.stdout);
-        assert!(out.stdout.contains("harness.yaml"), "{}", out.stdout);
-        assert!(out.stdout.contains("成功"), "{}", out.stdout);
+        assert_eq!(
+            out.stdout,
+            "宣言: harness.yaml (sha256:7ef3ec8a17e2...)\n\nvalidate成功: エラー 0、警告 0。\n"
+        );
     }
 
     #[test]
@@ -241,7 +245,7 @@ mod tests {
         assert!(err.contains("harness.yaml"), "{err}");
         assert!(err.contains("[HARNESS-E011]"), "{err}");
         assert!(
-            err.contains("場所: tools[0].command (harness.yaml:25:5)"),
+            err.contains("場所: tools[mail-reader].command (harness.yaml:25:5)"),
             "{err}"
         );
         assert!(err.contains("[HARNESS-E008]"), "{err}");
@@ -311,6 +315,7 @@ mod tests {
     fn a_missing_file_shows_the_cause_and_the_next_step() {
         let report = Report {
             file: None,
+            hash: None,
             outcome: Outcome::Unloadable(LoadError::NotFound {
                 searched_from: PathBuf::from("/work/agent"),
             }),
@@ -326,6 +331,7 @@ mod tests {
     fn an_unreadable_file_shows_the_os_error() {
         let report = Report {
             file: Some(PathBuf::from("x.yaml")),
+            hash: None,
             outcome: Outcome::Unloadable(LoadError::Unreadable {
                 path: Path::new("x.yaml").to_path_buf(),
                 source: io::Error::from(io::ErrorKind::PermissionDenied),
@@ -380,5 +386,73 @@ mod tests {
             },
         );
         assert!(success.stdout.contains("\u{1b}[32m"), "{}", success.stdout);
+    }
+
+    fn place(path: &str, label: &str, location: Option<Location>) -> Place {
+        Place {
+            path: FieldPath::parse(path).unwrap(),
+            label: label.to_owned(),
+            location,
+        }
+    }
+
+    fn report_of(rule: RuleId, related: Vec<Place>) -> Report {
+        let path = FieldPath::parse("tools[0].input_trust").unwrap();
+        Report {
+            file: Some(PathBuf::from("harness.yaml")),
+            hash: Some(ManifestHash::of(b"abc")),
+            outcome: Outcome::Checked {
+                findings: vec![Finding {
+                    diagnostic: Diagnostic::new(rule, path, "理由の文", "修正の文")
+                        .with_related(related.iter().map(|p| p.path.clone())),
+                    place: place(
+                        "tools[0].input_trust",
+                        "tools[a].input_trust",
+                        Some(Location { line: 3, column: 5 }),
+                    ),
+                    related,
+                }],
+                rules: &[RuleId::MissingLimit],
+            },
+        }
+    }
+
+    #[test]
+    fn related_places_follow_the_main_place() {
+        let report = report_of(
+            RuleId::UntrustedReaderWithExternalSender,
+            vec![
+                place(
+                    "tools[1]",
+                    "tools[b]",
+                    Some(Location { line: 9, column: 5 }),
+                ),
+                place("tools[2].approval", "tools[c].approval", None),
+            ],
+        );
+        let out = validate(&report, Options::default());
+        assert!(
+            out.stderr.contains(
+                "    場所: tools[a].input_trust (harness.yaml:3:5), tools[b] (harness.yaml:9:5), tools[c].approval (harness.yaml)\n"
+            ),
+            "{}",
+            out.stderr
+        );
+    }
+
+    #[test]
+    fn warnings_alone_go_to_stdout_and_quiet_hides_them() {
+        let report = report_of(RuleId::LatestImageTag, vec![]);
+        let out = validate(&report, Options::default());
+        assert_eq!(out.stderr, "");
+        assert_eq!(
+            out.stdout,
+            "宣言: harness.yaml (sha256:ba7816bf8f01...)\n\n警告:\n  [HARNESS-W003] イメージのタグがlatestです\n    場所: tools[a].input_trust (harness.yaml:3:5)\n    理由: 理由の文\n    修正: 修正の文\n\nvalidate成功: エラー 0、警告 1。\n"
+        );
+        let quiet = Options {
+            verbosity: Verbosity::Quiet,
+            ..Options::default()
+        };
+        assert_eq!(validate(&report, quiet), Rendered::default());
     }
 }

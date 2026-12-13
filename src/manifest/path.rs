@@ -69,6 +69,18 @@ impl FieldPath {
         Some(Self(rest.to_vec()))
     }
 
+    /// The path for people, with the elements of top-level named arrays
+    /// (such as `tools[mail-reader]`) shown by name.
+    ///
+    /// `name_of(section, index)` gives the name of element `index` of the
+    /// top-level array `section`, if it has one. An element keeps its index
+    /// when it has no name or its name is all digits, which would read as
+    /// an index.
+    #[must_use]
+    pub fn to_named_string(&self, _name_of: impl Fn(&str, usize) -> Option<String>) -> String {
+        self.to_string()
+    }
+
     /// Reads the canonical form: `name`, `name.child`, and `name[0]` steps.
     ///
     /// Names are lower-case snake case like the schema's keys. Indices are
@@ -225,6 +237,50 @@ mod tests {
                 Err(FieldPathSyntaxError { offset }),
                 "text: {text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn named_form_uses_names_of_top_level_named_elements() {
+        let name_of = |section: &str, index: usize| match (section, index) {
+            ("tools", 0) => Some("mail-reader".to_owned()),
+            ("tools", 1) => Some("2024".to_owned()),
+            ("credentials", 0) => Some("gmail-token".to_owned()),
+            _ => None,
+        };
+        let tools = FieldPath::root().field("tools");
+        for (path, expected) in [
+            (
+                tools.index(0).field("command"),
+                "tools[mail-reader].command",
+            ),
+            (
+                tools.index(0).field("credentials").index(1),
+                "tools[mail-reader].credentials[1]",
+            ),
+            (tools.index(0), "tools[mail-reader]"),
+            (tools.index(1).field("command"), "tools[1].command"),
+            (tools.index(5), "tools[5]"),
+            (tools.clone(), "tools"),
+            (
+                FieldPath::root()
+                    .field("credentials")
+                    .index(0)
+                    .field("scope"),
+                "credentials[gmail-token].scope",
+            ),
+            (
+                FieldPath::root()
+                    .field("runtime")
+                    .field("network")
+                    .field("egress")
+                    .index(0),
+                "runtime.network.egress[0]",
+            ),
+            (FieldPath::root().field("limits"), "limits"),
+            (FieldPath::root(), ""),
+        ] {
+            assert_eq!(path.to_named_string(name_of), expected, "{path}");
         }
     }
 }

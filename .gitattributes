@@ -1,0 +1,4 @@
+# Snapshot tests compare exact text and hash the fixtures, so both keep LF
+# line endings on every checkout.
+tests/fixtures/** text eol=lf
+tests/snapshots/** text eol=lf

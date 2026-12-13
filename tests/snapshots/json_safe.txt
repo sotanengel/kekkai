@@ -1,0 +1,5 @@
+$ kekkai validate --format json
+exit: 0
+--- stdout ---
+{"schema_version":1,"command":"validate","manifest":"harness.yaml","manifest_hash":"sha256:7ef3ec8a17e24492027ddf9e8afd5a30f4d1fef42117b35f1e4c168fb1601729","status":"pass","rules":["HARNESS-E008","HARNESS-E009","HARNESS-E011"],"checks":[],"summary":{"errors":0,"warnings":0}}
+--- stderr ---

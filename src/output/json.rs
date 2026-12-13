@@ -124,7 +124,7 @@ fn check(finding: &Finding) -> String {
         ("rule", string(&diagnostic.rule.to_string())),
         ("severity", string(diagnostic.severity.as_str())),
         ("path", path(&diagnostic.path)),
-        ("location", location(finding.location)),
+        ("location", location(finding.place.location)),
         ("message", string(&diagnostic.message)),
         ("fix", string(&diagnostic.fix)),
     ])
@@ -164,7 +164,7 @@ fn array(items: impl Iterator<Item = String>) -> String {
 fn document(json: &str) -> Rendered {
     Rendered {
         stdout: format!("{json}\n"),
-        stderr: String::new(),
+        ..Rendered::default()
     }
 }
 
@@ -175,8 +175,12 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{string, validate, version};
-    use crate::commands::validate::{Outcome, Report, validate_bytes};
+    use crate::commands::validate::{Finding, Outcome, Place, Report, validate_bytes};
+    use crate::diagnostic::{Diagnostic, RuleId};
     use crate::load::LoadError;
+    use crate::manifest::error::Location;
+    use crate::manifest::hash::ManifestHash;
+    use crate::manifest::path::FieldPath;
     use crate::output::{Color, Options, Rendered, Verbosity};
 
     const SAFE: &str = include_str!("../../tests/fixtures/safe.yaml");
@@ -221,6 +225,10 @@ mod tests {
         assert_eq!(doc["schema_version"], 1);
         assert_eq!(doc["command"], "validate");
         assert_eq!(doc["manifest"], "harness.yaml");
+        assert_eq!(
+            doc["manifest_hash"],
+            "sha256:7ef3ec8a17e24492027ddf9e8afd5a30f4d1fef42117b35f1e4c168fb1601729"
+        );
         assert_eq!(doc["status"], "pass");
         assert_eq!(doc["checks"], json!([]));
         assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 0}));
@@ -273,6 +281,7 @@ mod tests {
     fn a_file_that_cannot_be_loaded() {
         let report = Report {
             file: None,
+            hash: None,
             outcome: Outcome::Unloadable(LoadError::NotFound {
                 searched_from: PathBuf::from("/work/agent"),
             }),
@@ -323,5 +332,200 @@ mod tests {
         assert_eq!(doc["command"], "version");
         assert_eq!(doc["name"], "kekkai");
         assert_eq!(doc["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    fn place(path: &str, label: &str, location: Option<Location>) -> Place {
+        Place {
+            path: FieldPath::parse(path).unwrap(),
+            label: label.to_owned(),
+            location,
+        }
+    }
+
+    fn at(line: usize, column: usize) -> Location {
+        Location { line, column }
+    }
+
+    /// A checked report holding exactly `findings`.
+    fn report_of(findings: Vec<Finding>) -> Report {
+        Report {
+            file: Some(PathBuf::from("harness.yaml")),
+            hash: Some(ManifestHash::of(b"abc")),
+            outcome: Outcome::Checked {
+                findings,
+                rules: &[RuleId::MissingLimit],
+            },
+        }
+    }
+
+    fn finding(rule: RuleId, message: &str, fix: &str, related: Vec<Place>) -> Finding {
+        let path = FieldPath::parse("tools[0].input_trust").unwrap();
+        Finding {
+            diagnostic: Diagnostic::new(rule, path.clone(), message, fix)
+                .with_related(related.iter().map(|place| place.path.clone())),
+            place: place(
+                "tools[0].input_trust",
+                "tools[a].input_trust",
+                Some(at(3, 5)),
+            ),
+            related,
+        }
+    }
+
+    #[test]
+    fn every_check_has_the_required_fields() {
+        let doc = document(&render(BROKEN, Options::default()));
+        for check in doc["checks"].as_array().unwrap() {
+            for field in ["rule", "severity", "path", "message", "fix"] {
+                assert!(check[field].is_string(), "{field}: {check}");
+            }
+            assert_eq!(check["related"], json!([]), "{check}");
+        }
+        assert_eq!(
+            doc["manifest_hash"],
+            "sha256:df7a1c6726260f80ec12b947893093c5026164b070a635388229ad7bbf3a4596"
+        );
+    }
+
+    #[test]
+    fn related_fields_appear_beside_the_main_path() {
+        let report = report_of(vec![finding(
+            RuleId::UntrustedReaderWithExternalSender,
+            "m",
+            "f",
+            vec![
+                place("tools[1]", "tools[b]", Some(at(9, 5))),
+                place("tools[2].approval", "tools[c].approval", None),
+            ],
+        )]);
+        let doc = document(&validate(&report, Options::default()));
+        let check = &doc["checks"][0];
+        assert_eq!(check["path"], "tools[0].input_trust");
+        assert_eq!(check["location"], json!({"line": 3, "column": 5}));
+        assert_eq!(
+            check["related"],
+            json!([
+                {"path": "tools[1]", "location": {"line": 9, "column": 5}},
+                {"path": "tools[2].approval", "location": null},
+            ])
+        );
+    }
+
+    #[test]
+    fn plan_only_fields_are_absent() {
+        let mut texts = vec![
+            render(SAFE, Options::default()).stdout,
+            render(BROKEN, Options::default()).stdout,
+        ];
+        texts.push(render("apiVersion: harness/v2\n", Options::default()).stdout);
+        for text in texts {
+            for field in [
+                "changes",
+                "capability_diff",
+                "boundary_check",
+                "permission_increases",
+            ] {
+                assert!(!text.contains(&format!("\"{field}\"")), "{field}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn keys_come_in_a_fixed_order() {
+        let out = render(BROKEN, Options::default()).stdout;
+        let order = [
+            "\"schema_version\":",
+            "\"command\":",
+            "\"manifest\":",
+            "\"manifest_hash\":",
+            "\"status\":",
+            "\"rules\":",
+            "\"checks\":",
+            "\"summary\":",
+        ];
+        let positions: Vec<usize> = order
+            .iter()
+            .map(|key| out.find(key).unwrap_or_else(|| panic!("{key}: {out}")))
+            .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{out}");
+        let check_order = [
+            "\"rule\":",
+            "\"severity\":",
+            "\"path\":",
+            "\"location\":",
+            "\"related\":",
+            "\"message\":",
+            "\"fix\":",
+        ];
+        let first_check = &out[out.find("\"checks\":").unwrap()..];
+        let positions: Vec<usize> = check_order
+            .iter()
+            .map(|key| first_check.find(key).unwrap())
+            .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{out}");
+    }
+
+    #[test]
+    fn special_characters_survive() {
+        let nasty = "quote \" backslash \\ newline \n tab \t nul \u{0} esc \u{1b} del \u{7f} 日本語 🦀 \u{2028}";
+        let mut report = report_of(vec![finding(RuleId::MissingLimit, nasty, nasty, vec![])]);
+        report.file = Some(PathBuf::from(format!("dir/{nasty}.yaml")));
+        let doc = document(&validate(&report, Options::default()));
+        assert_eq!(doc["manifest"], format!("dir/{nasty}.yaml"));
+        assert_eq!(doc["checks"][0]["message"], nasty);
+        assert_eq!(doc["checks"][0]["fix"], nasty);
+
+        let text = BROKEN.replace(
+            r#"command: "mail-mcp --all""#,
+            r#"command: "mail \"mcp\" \\ \t 日本語""#,
+        );
+        let doc = document(&render(&text, Options::default()));
+        assert!(
+            doc["checks"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("mail \"mcp\" \\ \t 日本語"),
+            "{doc}"
+        );
+    }
+
+    #[test]
+    fn invalid_and_unreadable_manifests_still_carry_their_hash() {
+        let doc = document(&render("apiVersion: harness/v2\n", Options::default()));
+        assert_eq!(
+            doc["manifest_hash"],
+            ManifestHash::of(b"apiVersion: harness/v2\n").to_string()
+        );
+        let doc = document(&render("\u{feff}\u{0}", Options::default()));
+        assert!(doc["manifest_hash"].is_string(), "{doc}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_loaded_has_no_hash() {
+        let report = Report {
+            file: None,
+            hash: None,
+            outcome: Outcome::Unloadable(LoadError::NotFound {
+                searched_from: PathBuf::from("/work"),
+            }),
+        };
+        let doc = document(&validate(&report, Options::default()));
+        assert_eq!(doc["manifest_hash"], Value::Null);
+        assert_eq!(doc["checks"], json!([]));
+        assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 0}));
+    }
+
+    #[test]
+    fn quiet_prints_nothing_for_warnings_only() {
+        let report = report_of(vec![finding(RuleId::LatestImageTag, "m", "f", vec![])]);
+        assert_eq!(report.exit(), crate::exit_code::Exit::Success);
+        let quiet = Options {
+            verbosity: Verbosity::Quiet,
+            ..Options::default()
+        };
+        assert_eq!(validate(&report, quiet), Rendered::default());
+        let doc = document(&validate(&report, Options::default()));
+        assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 1}));
+        assert_eq!(doc["checks"][0]["severity"], "warning");
     }
 }

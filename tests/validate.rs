@@ -50,11 +50,18 @@ fn validate_text(text: &str, extra: &[&str]) -> Assert {
 // --- Results and exit codes -------------------------------------------------
 
 #[test]
-fn safe_example_passes_with_one_line_naming_the_file() {
+fn safe_example_passes_naming_the_file_and_its_hash_first() {
     let assert = validate_text(SAFE, &[]).success().stderr("");
     let stdout = stdout_of(&assert);
-    assert_eq!(stdout.lines().count(), 1, "{stdout}");
-    assert!(stdout.contains("harness.yaml"), "{stdout}");
+    assert_eq!(
+        stdout.lines().next(),
+        Some("宣言: harness.yaml (sha256:7ef3ec8a17e2...)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("validate成功: エラー 0、警告 0。\n"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -69,8 +76,7 @@ fn broken_example_reports_e011_and_e008_with_exit_1() {
     for expected in [
         "[HARNESS-E011]",
         "[HARNESS-E008]",
-        "tools[0].command",
-        ":25:5",
+        "tools[mail-reader].command (harness.yaml:25:5)",
         "場所: ",
         "理由: ",
         "修正: ",
@@ -237,6 +243,28 @@ fn m1_acceptance_safe_passes_and_broken_reports_schema_level_errors_only() {
             .contains(&Value::from("HARNESS-E009")),
         "E009 must have run: {doc}"
     );
+}
+
+#[test]
+fn quoted_values_are_set_off_from_the_following_particle() {
+    let text = SAFE.replacen("      irreversible: false", "      irreversible: \"no\"", 1);
+    let stderr = stderr_of(&validate_text(&text, &[]).code(EXIT_USAGE));
+    assert!(
+        stderr.contains("文字列 \"no\" が書かれています"),
+        "{stderr}"
+    );
+
+    let text = SAFE.replacen(
+        "kind: AgentEnvironment\n",
+        "kind: AgentEnvironment\nextra: 1\n",
+        1,
+    );
+    let stderr = stderr_of(&validate_text(&text, &[]).code(EXIT_USAGE));
+    assert!(stderr.contains("最上位に書けるフィールド"), "{stderr}");
+
+    let text = SAFE.replacen("    input_trust: trusted", "    input_trsut: trusted", 1);
+    let stderr = stderr_of(&validate_text(&text, &[]).code(EXIT_USAGE));
+    assert!(stderr.contains("tools[0] に書けるフィールド"), "{stderr}");
 }
 
 #[test]
@@ -548,7 +576,20 @@ fn json_for_each_outcome_is_one_document_on_stdout() {
         assert_eq!(doc["schema_version"], 1);
         assert_eq!(doc["command"], "validate");
         assert_eq!(doc["status"], *status);
+        assert!(doc["manifest_hash"].is_string(), "{doc}");
+        assert!(doc["checks"].is_array(), "{doc}");
+        assert!(doc["summary"]["errors"].is_u64(), "{doc}");
+        assert!(doc["summary"]["warnings"].is_u64(), "{doc}");
     }
+}
+
+#[test]
+fn json_manifest_hash_is_the_sha256_of_the_file() {
+    let doc = json_of(&validate_text(MINIMAL, &["--format", "json"]).success());
+    assert_eq!(
+        doc["manifest_hash"],
+        "sha256:09c316a2dcace726a23c29df650434380969d7b1a5d591fe043ff1f5b5493b57"
+    );
 }
 
 #[test]
@@ -561,6 +602,7 @@ fn json_for_a_missing_file_is_still_json() {
         .stderr("");
     let doc = json_of(&assert);
     assert_eq!(doc["status"], "error");
+    assert_eq!(doc["manifest_hash"], Value::Null);
     assert_eq!(doc["error"]["kind"], "missing");
 }
 
