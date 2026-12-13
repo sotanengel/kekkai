@@ -12,6 +12,7 @@ publish = false
 # that a plain-text CLI does not need. `error-context` keeps the offending
 # argument in usage errors.
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+saphyr-parser = "0.4.1"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"

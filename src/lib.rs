@@ -8,4 +8,5 @@
 pub mod app;
 pub mod cli;
 pub mod exit_code;
+pub mod manifest;
 pub mod names;
