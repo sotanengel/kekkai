@@ -23,6 +23,57 @@ const CONTINUATION: &str = "          ";
 /// How many rule IDs share a line in the list of rules not run.
 const IDS_PER_LINE: usize = 7;
 
+/// Renders an `init` report.
+#[must_use]
+pub fn init(report: &crate::commands::init::Report, options: Options) -> Rendered {
+    use crate::commands::init::Outcome;
+    match &report.outcome {
+        Outcome::Created { root, created } => {
+            if options.verbosity == Verbosity::Quiet {
+                return Rendered::default();
+            }
+            let mut text = format!(
+                "{}: {} に環境を生成しました。\n",
+                paint("init成功", GREEN, options.color.stdout),
+                root.display()
+            );
+            if options.verbosity == Verbosity::Verbose {
+                for path in created {
+                    let _ = writeln!(text, "  + {path}");
+                }
+            }
+            let _ = writeln!(text, "次: cd {} && {} plan", root.display(), names::COMMAND);
+            Rendered {
+                stdout: text,
+                ..Rendered::default()
+            }
+        }
+        Outcome::Conflict { message, fix } => Rendered {
+            stderr: format!(
+                "{}: {message}\n  修正: {fix}\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+            ),
+            ..Rendered::default()
+        },
+        Outcome::Unloadable(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n  修正: {}\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                err.fix()
+            ),
+            ..Rendered::default()
+        },
+        Outcome::Io { path, err } => Rendered {
+            stderr: format!(
+                "{}: {} を書けません（{err}）。\n  修正: 書き込み権限を確認してください。\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                path.display()
+            ),
+            ..Rendered::default()
+        },
+    }
+}
+
 /// Renders a `validate` report.
 #[must_use]
 pub fn validate(report: &Report, options: Options) -> Rendered {

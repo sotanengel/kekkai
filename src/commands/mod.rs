@@ -2,5 +2,6 @@
 //!
 //! Rendering the data is [`crate::output`]'s job.
 
+pub mod init;
 pub mod plan;
 pub mod validate;
