@@ -501,6 +501,7 @@ fn run_in(cwd: &Path, args: &[&str], no_color: Option<&str>) -> (Exit, String, S
             no_color_env: no_color.map(OsString::from),
             stdout_is_terminal: true,
             stderr_is_terminal: true,
+            stdin_is_terminal: true,
         },
         args,
     )
@@ -542,6 +543,7 @@ fn an_unknown_working_directory_still_allows_file() {
         no_color_env: None,
         stdout_is_terminal: false,
         stderr_is_terminal: false,
+        stdin_is_terminal: false,
     };
     let (exit, _, stderr) = run_with(&context(), &["validate"]);
     assert_eq!(exit, Exit::Usage);

@@ -25,6 +25,8 @@ pub struct Context {
     pub stdout_is_terminal: bool,
     /// Whether stderr is a terminal.
     pub stderr_is_terminal: bool,
+    /// Whether stdin is a terminal (for confirmation prompts).
+    pub stdin_is_terminal: bool,
 }
 
 /// Parses `args` (including the program name) and runs the command.
@@ -61,11 +63,29 @@ where
     emit(&rendered, exit, stdout, stderr)
 }
 
+#[allow(clippy::too_many_lines)] // Maps each CLI subcommand to its handler; splitting would obscure the mapping.
 fn dispatch(cli: &Cli, options: Options, context: &Context) -> (Rendered, Exit) {
     match &cli.command {
-        Command::Init { dir } => {
-            let report = init::run(&init::Options { dir: dir.clone() }, &context.cwd);
-            (human::init(&report, options), report.exit())
+        Command::Init {
+            dir,
+            force,
+            name,
+            backend,
+        } => {
+            let report = init::run(
+                &init::Options {
+                    dir: dir.clone(),
+                    force: *force,
+                    name: name.clone(),
+                    backend: backend.clone(),
+                },
+                &context.cwd,
+            );
+            let rendered = match cli.global.format {
+                Format::Human => human::init(&report, options),
+                Format::Json => json::init(&report, options),
+            };
+            (rendered, report.exit())
         }
         Command::Plan {
             out,
@@ -85,15 +105,27 @@ fn dispatch(cli: &Cli, options: Options, context: &Context) -> (Rendered, Exit) 
             };
             (rendered, report.exit())
         }
-        Command::Apply { auto_approve } => {
+        Command::Apply {
+            auto_approve,
+            plan,
+            backend,
+        } => {
             let report = apply::run(
                 &apply::Options {
                     file: cli.global.file.clone(),
                     auto_approve: *auto_approve,
+                    plan: plan.clone(),
+                    backend: backend.clone(),
+                    stdin_is_terminal: context.stdin_is_terminal,
+                    stdout_is_terminal: context.stdout_is_terminal,
                 },
                 &context.cwd,
             );
-            (human::apply(&report, options), report.exit())
+            let rendered = match cli.global.format {
+                Format::Human => human::apply(&report, options),
+                Format::Json => json::apply(&report, options),
+            };
+            (rendered, report.exit())
         }
         Command::Status => {
             let report = status::run(
@@ -102,7 +134,11 @@ fn dispatch(cli: &Cli, options: Options, context: &Context) -> (Rendered, Exit) 
                 },
                 &context.cwd,
             );
-            (human::status(&report, options), report.exit())
+            let rendered = match cli.global.format {
+                Format::Human => human::status(&report, options),
+                Format::Json => json::status(&report, options),
+            };
+            (rendered, report.exit())
         }
         Command::Rollback { to } => {
             let report = rollback::run(
@@ -112,7 +148,11 @@ fn dispatch(cli: &Cli, options: Options, context: &Context) -> (Rendered, Exit) 
                 },
                 &context.cwd,
             );
-            (human::rollback(&report, options), report.exit())
+            let rendered = match cli.global.format {
+                Format::Human => human::rollback(&report, options),
+                Format::Json => json::rollback(&report, options),
+            };
+            (rendered, report.exit())
         }
         Command::Verify {
             suite,
@@ -127,7 +167,11 @@ fn dispatch(cli: &Cli, options: Options, context: &Context) -> (Rendered, Exit) 
                 },
                 &context.cwd,
             );
-            (human::verify(&report, options), report.exit())
+            let rendered = match cli.global.format {
+                Format::Human => human::verify(&report, options),
+                Format::Json => json::verify(&report, options),
+            };
+            (rendered, report.exit())
         }
         Command::Validate => {
             let report = validate::run(cli.global.file.as_deref(), &context.cwd);

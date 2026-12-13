@@ -27,10 +27,13 @@ kekkai validate --file path/to/harness.yaml
 kekkai validate --format json
 ```
 
-Checks the manifest without touching anything else: YAML syntax, the schema,
-and the rules that need only the manifest itself (for example, unresolved
-names, missing resource limits, and tools that run a shell). It reads no other
-files and starts nothing.
+Checks the manifest's YAML syntax, schema, and runs lint rules that need only
+the manifest itself. This includes checks for unresolved names, missing resource
+limits, shell commands in tools, insecure patterns, and other static analysis
+rules. It reads no other files and starts nothing.
+
+Note: `validate` runs the same in-manifest rules as `plan`, but does not check
+state or compute capability diffs. Use `plan` for a complete pre-apply check.
 
 Without `--file`, kekkai looks for `harness.yaml` in the current directory and
 then in each parent directory.

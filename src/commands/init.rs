@@ -13,6 +13,23 @@ use crate::names;
 pub struct Options {
     /// Target directory; defaults to the working directory.
     pub dir: Option<PathBuf>,
+    /// Overwrite harness.yaml if it exists (preserves .harness/state.json per §2.3).
+    pub force: bool,
+    /// Custom name for metadata.name.
+    pub name: Option<String>,
+    /// Backend to use (docker only for MVP).
+    pub backend: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            force: false,
+            name: None,
+            backend: "docker".to_owned(),
+        }
+    }
 }
 
 /// Outcome of one `kekkai init`.
@@ -73,20 +90,21 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
         }
     };
 
-    if root.join(names::MANIFEST_FILE).exists() {
+    // Check for existing manifest; --force allows overwrite but preserves state.json (§2.3)
+    if root.join(names::MANIFEST_FILE).exists() && !options.force {
         return Report {
             outcome: Outcome::Conflict {
                 message: format!(
                     "{} が既にあります。上書きはしません。",
                     root.join(names::MANIFEST_FILE).display()
                 ),
-                fix: "別のディレクトリを指定するか、既存の宣言を退避してから再実行してください。"
+                fix: "別のディレクトリを指定するか、既存の宣言を退避するか、--force で上書きしてください。"
                     .to_owned(),
             },
         };
     }
 
-    match write_scaffold(&root) {
+    match write_scaffold(&root, options) {
         Ok(created) => Report {
             outcome: Outcome::Created { root, created },
         },
@@ -113,15 +131,19 @@ fn resolve_root(dir: Option<&Path>, cwd: &io::Result<PathBuf>) -> Result<PathBuf
     })
 }
 
-fn write_scaffold(root: &Path) -> Result<Vec<String>, (PathBuf, io::Error)> {
+fn write_scaffold(root: &Path, options: &Options) -> Result<Vec<String>, (PathBuf, io::Error)> {
     let mut created = Vec::new();
-    let files: &[(&str, &str)] = &[
-        (names::MANIFEST_FILE, HARNESS_YAML),
-        ("boundary.yaml", BOUNDARY_YAML),
-        ("README.harness.md", README),
-        (".gitignore", GITIGNORE),
-        ("tests/policy/example.yaml", POLICY_EXAMPLE),
-        ("tests/injection/example.yaml", INJECTION_EXAMPLE),
+
+    // Generate harness.yaml with custom name/backend if provided
+    let harness_yaml = generate_harness_yaml(options);
+
+    let files: &[(&str, String)] = &[
+        (names::MANIFEST_FILE, harness_yaml),
+        ("boundary.yaml", BOUNDARY_YAML.to_owned()),
+        ("README.harness.md", README.to_owned()),
+        (".gitignore", GITIGNORE.to_owned()),
+        ("tests/policy/example.yaml", POLICY_EXAMPLE.to_owned()),
+        ("tests/injection/example.yaml", INJECTION_EXAMPLE.to_owned()),
     ];
     for (rel, contents) in files {
         let path = root.join(rel);
@@ -144,10 +166,14 @@ fn write_scaffold(root: &Path) -> Result<Vec<String>, (PathBuf, io::Error)> {
     Ok(created)
 }
 
-const HARNESS_YAML: &str = r#"apiVersion: harness/v1
+fn generate_harness_yaml(options: &Options) -> String {
+    let name = options.name.as_deref().unwrap_or("starter-agent");
+    let backend = &options.backend;
+    format!(
+        r#"apiVersion: harness/v1
 kind: AgentEnvironment
 metadata:
-  name: starter-agent
+  name: {name}
   description: kekkai init が生成した default-deny の起点。tool / egress / credential は空。
 
 model:
@@ -155,7 +181,7 @@ model:
   name: placeholder
 
 runtime:
-  backend: docker
+  backend: {backend}
   image: ghcr.io/example/agent-runtime:1.4.0
   resources:
     timeout: 30m
@@ -191,7 +217,9 @@ boundary:
   ref: ./boundary.yaml
 
 waivers: []
-"#;
+"#
+    )
+}
 
 const BOUNDARY_YAML: &str = r#"apiVersion: harness/v1
 kind: AgentBoundary
@@ -291,6 +319,7 @@ mod tests {
         let report = run(
             &Options {
                 dir: Some(dir.clone()),
+                ..Options::default()
             },
             &Ok(dir.clone()),
         );
@@ -311,11 +340,61 @@ mod tests {
         let report = run(
             &Options {
                 dir: Some(dir.clone()),
+                ..Options::default()
             },
             &Ok(dir.clone()),
         );
         assert_eq!(report.exit(), Exit::Usage);
         assert!(matches!(report.outcome, Outcome::Conflict { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn force_overwrites_manifest_but_preserves_state() {
+        let dir = temp();
+        // Create initial state
+        std::fs::write(dir.join("harness.yaml"), "old\n").unwrap();
+        let state_dir = dir.join(".harness");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("state.json"), r#"{"version":1}"#).unwrap();
+
+        let report = run(
+            &Options {
+                dir: Some(dir.clone()),
+                force: true,
+                ..Options::default()
+            },
+            &Ok(dir.clone()),
+        );
+        assert_eq!(report.exit(), Exit::Success);
+
+        // harness.yaml should be overwritten
+        let content = std::fs::read_to_string(dir.join("harness.yaml")).unwrap();
+        assert!(content.contains("apiVersion: harness/v1"));
+
+        // state.json should be preserved
+        let state = std::fs::read_to_string(state_dir.join("state.json")).unwrap();
+        assert!(state.contains("version"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_name_is_used() {
+        let dir = temp();
+        let report = run(
+            &Options {
+                dir: Some(dir.clone()),
+                name: Some("my-custom-agent".to_owned()),
+                ..Options::default()
+            },
+            &Ok(dir.clone()),
+        );
+        assert_eq!(report.exit(), Exit::Success);
+
+        let content = std::fs::read_to_string(dir.join("harness.yaml")).unwrap();
+        assert!(content.contains("name: my-custom-agent"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

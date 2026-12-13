@@ -50,6 +50,7 @@ fn transcript(manifest: &str, args: &[&str]) -> String {
         no_color_env: None,
         stdout_is_terminal: false,
         stderr_is_terminal: false,
+        stdin_is_terminal: false,
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let command_line = std::iter::once("kekkai").chain(args.iter().copied());
