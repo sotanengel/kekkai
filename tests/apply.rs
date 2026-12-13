@@ -30,6 +30,11 @@ fn init_apply_status_rollback_round_trip() {
     let dir = temp_dir();
     kekkai().args(["init"]).current_dir(&dir).assert().success();
     kekkai()
+        .args(["verify"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+    kekkai()
         .args(["apply", "--auto-approve"])
         .current_dir(&dir)
         .assert()

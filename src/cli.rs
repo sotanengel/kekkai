@@ -148,6 +148,13 @@ pub enum Command {
             help = "実行する検証スイート（policy / injection / eval / all）"
         )]
         suite: VerifySuite,
+        /// Select suites from a plan JSON (`plan --out`).
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "plan結果JSONの権限差分に応じてスイートを選ぶ"
+        )]
+        against_plan: Option<PathBuf>,
     },
     /// Checks the manifest's syntax and schema only.
     #[command(about = "宣言ファイルの構文・スキーマ検査のみ行う")]

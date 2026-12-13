@@ -23,6 +23,8 @@ pub struct Options {
     pub suite: Suite,
     /// Skip the eval hook even if configured / selected.
     pub skip_eval: bool,
+    /// Plan JSON path (`--against-plan`); overrides suite selection when set.
+    pub against_plan: Option<PathBuf>,
 }
 
 /// Outcome of verify.
@@ -39,6 +41,13 @@ pub enum Outcome {
     Invalid(SchemaError),
     /// Manifest could not be located or read.
     Unloadable(LoadError),
+    /// `--against-plan` could not be read.
+    BadPlan {
+        /// Path that failed.
+        path: PathBuf,
+        /// Why.
+        message: String,
+    },
     /// I/O while loading policy or writing the log.
     Io {
         /// Path that failed.
@@ -66,7 +75,10 @@ impl Report {
         match &self.outcome {
             Outcome::Done { result, .. } if result.passed() => Exit::Success,
             Outcome::Done { .. } => Exit::Failure,
-            Outcome::Invalid(_) | Outcome::Unloadable(_) | Outcome::Io { .. } => Exit::Usage,
+            Outcome::Invalid(_)
+            | Outcome::Unloadable(_)
+            | Outcome::BadPlan { .. }
+            | Outcome::Io { .. } => Exit::Usage,
         }
     }
 }
@@ -86,6 +98,13 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
         Ok(loaded) => loaded,
         Err(report) => return report,
     };
+    let (suite, skip_eval) = match resolve_suite(options, &loaded) {
+        Ok(pair) => pair,
+        Err(report) => return report,
+    };
+    let mut options = options.clone();
+    options.suite = suite;
+    options.skip_eval = skip_eval;
     let policy_json = match load_policy_json(
         &loaded.manifest_dir,
         &loaded.parsed.manifest,
@@ -101,7 +120,7 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
             };
         }
     };
-    let (policy_dir, injection_dir, eval_cmd) = suite_inputs(&loaded.parsed.manifest, options);
+    let (policy_dir, injection_dir, eval_cmd) = suite_inputs(&loaded.parsed.manifest, &options);
     let result = verify::run(
         &loaded.manifest_dir,
         loaded.hash,
@@ -129,6 +148,35 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
         hash: Some(loaded.hash),
         outcome: Outcome::Done { result, log_path },
     }
+}
+
+#[allow(clippy::result_large_err)]
+fn resolve_suite(options: &Options, loaded: &Loaded) -> Result<(Suite, bool), Report> {
+    let Some(path) = &options.against_plan else {
+        return Ok((options.suite, options.skip_eval));
+    };
+    let plan = match verify::load_plan_for_verify(path) {
+        Ok(plan) => plan,
+        Err(message) => {
+            return Err(Report {
+                file: Some(loaded.shown.clone()),
+                hash: Some(loaded.hash),
+                outcome: Outcome::BadPlan {
+                    path: path.clone(),
+                    message,
+                },
+            });
+        }
+    };
+    let diff = plan.capability_diff();
+    let eval_required = loaded
+        .parsed
+        .manifest
+        .verification
+        .eval
+        .as_ref()
+        .is_some_and(|e| e.required_on_permission_increase);
+    Ok(verify::suite_for_diff(&diff, eval_required))
 }
 
 fn suite_inputs(

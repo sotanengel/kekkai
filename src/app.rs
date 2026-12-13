@@ -114,12 +114,16 @@ fn dispatch(cli: &Cli, options: Options, context: &Context) -> (Rendered, Exit) 
             );
             (human::rollback(&report, options), report.exit())
         }
-        Command::Verify { suite } => {
+        Command::Verify {
+            suite,
+            against_plan,
+        } => {
             let report = verify::run(
                 &verify::Options {
                     file: cli.global.file.clone(),
                     suite: (*suite).into(),
                     skip_eval: false,
+                    against_plan: against_plan.clone(),
                 },
                 &context.cwd,
             );
