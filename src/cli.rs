@@ -137,12 +137,53 @@ pub enum Command {
         #[arg(long, value_name = "N", help = "戻す版番号（省略時は直前の版）")]
         to: Option<u32>,
     },
+    /// Runs policy / injection / eval verification suites.
+    #[command(about = "動作検証を実行する")]
+    Verify {
+        /// Which suite to run (default: all).
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = VerifySuite::All,
+            help = "実行する検証スイート（policy / injection / eval / all）"
+        )]
+        suite: VerifySuite,
+    },
     /// Checks the manifest's syntax and schema only.
     #[command(about = "宣言ファイルの構文・スキーマ検査のみ行う")]
     Validate,
     /// Prints the version.
     #[command(about = "バージョン表示")]
     Version,
+}
+
+/// `--suite` for `kekkai verify`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum VerifySuite {
+    /// Policy unit tests.
+    #[value(help = "policy unit test のみ")]
+    Policy,
+    /// Injection mock tests.
+    #[value(help = "injection モックのみ")]
+    Injection,
+    /// Eval hook only.
+    #[value(help = "eval フックのみ")]
+    Eval,
+    /// All configured suites.
+    #[default]
+    #[value(help = "すべて（既定）")]
+    All,
+}
+
+impl From<VerifySuite> for crate::verify::Suite {
+    fn from(value: VerifySuite) -> Self {
+        match value {
+            VerifySuite::Policy => Self::Policy,
+            VerifySuite::Injection => Self::Injection,
+            VerifySuite::Eval => Self::Eval,
+            VerifySuite::All => Self::All,
+        }
+    }
 }
 
 /// The line printed by `kekkai version`, identical to `kekkai --version`.

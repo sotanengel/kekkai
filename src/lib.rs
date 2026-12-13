@@ -23,3 +23,4 @@ pub mod output;
 pub mod rules;
 pub mod state;
 pub mod suggest;
+pub mod verify;

@@ -182,6 +182,81 @@ pub fn rollback(report: &crate::commands::rollback::Report, options: Options) ->
     }
 }
 
+/// Renders a `verify` report.
+#[must_use]
+pub fn verify(report: &crate::commands::verify::Report, options: Options) -> Rendered {
+    use crate::commands::verify::Outcome;
+    match &report.outcome {
+        Outcome::Done { result, log_path } => {
+            if result.passed() {
+                if options.verbosity == Verbosity::Quiet {
+                    return Rendered::default();
+                }
+                let mut text = format!(
+                    "{}: policy {}件、injection {}件",
+                    paint("verify成功", GREEN, options.color.stdout),
+                    result.policy_cases,
+                    result.injection_cases,
+                );
+                if result.eval_ran {
+                    text.push_str("、eval 実行");
+                }
+                text.push('\n');
+                if options.verbosity == Verbosity::Verbose
+                    && let Some(path) = log_path
+                {
+                    let _ = writeln!(text, "ログ: {}", path.display());
+                }
+                Rendered {
+                    stdout: text,
+                    ..Rendered::default()
+                }
+            } else {
+                let mut text = format!(
+                    "{}: {} 件失敗\n",
+                    paint("verify失敗", RED, options.color.stderr),
+                    result.failures.len()
+                );
+                for failure in &result.failures {
+                    let _ = writeln!(
+                        text,
+                        "  [{}/{}] {}",
+                        failure.suite, failure.case, failure.message
+                    );
+                }
+                Rendered {
+                    stderr: text,
+                    ..Rendered::default()
+                }
+            }
+        }
+        Outcome::Invalid(err) => Rendered {
+            stderr: format!(
+                "{}: スキーマ違反のため検証できません。\n{}\n",
+                paint("verify失敗", RED, options.color.stderr),
+                err.reason
+            ),
+            ..Rendered::default()
+        },
+        Outcome::Unloadable(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n  修正: {}\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                err.fix()
+            ),
+            ..Rendered::default()
+        },
+        Outcome::Io { path, err } => Rendered {
+            stderr: format!(
+                "{}: {} を扱えません（{err}）。\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                path.display()
+            ),
+            ..Rendered::default()
+        },
+    }
+}
+
 /// Renders an `init` report.
 #[must_use]
 pub fn init(report: &crate::commands::init::Report, options: Options) -> Rendered {

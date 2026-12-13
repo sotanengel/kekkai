@@ -8,7 +8,7 @@ use clap::Parser as _;
 
 use crate::cli::{self, Cli, Command, Format};
 use crate::color;
-use crate::commands::{apply, init, plan, rollback, status, validate};
+use crate::commands::{apply, init, plan, rollback, status, validate, verify};
 use crate::exit_code::Exit;
 use crate::names;
 use crate::output::{Color, Options, Rendered, Verbosity, human, json};
@@ -57,11 +57,15 @@ where
         },
     };
 
-    let (rendered, exit) = match cli.command {
+    let (rendered, exit) = dispatch(&cli, options, context);
+    emit(&rendered, exit, stdout, stderr)
+}
+
+fn dispatch(cli: &Cli, options: Options, context: &Context) -> (Rendered, Exit) {
+    match &cli.command {
         Command::Init { dir } => {
-            let report = init::run(&init::Options { dir }, &context.cwd);
-            let rendered = human::init(&report, options);
-            (rendered, report.exit())
+            let report = init::run(&init::Options { dir: dir.clone() }, &context.cwd);
+            (human::init(&report, options), report.exit())
         }
         Command::Plan {
             out,
@@ -70,8 +74,8 @@ where
             let report = plan::run(
                 &plan::Options {
                     file: cli.global.file.clone(),
-                    out,
-                    detailed_exitcode,
+                    out: out.clone(),
+                    detailed_exitcode: *detailed_exitcode,
                 },
                 &context.cwd,
             );
@@ -85,12 +89,11 @@ where
             let report = apply::run(
                 &apply::Options {
                     file: cli.global.file.clone(),
-                    auto_approve,
+                    auto_approve: *auto_approve,
                 },
                 &context.cwd,
             );
-            let rendered = human::apply(&report, options);
-            (rendered, report.exit())
+            (human::apply(&report, options), report.exit())
         }
         Command::Status => {
             let report = status::run(
@@ -99,19 +102,28 @@ where
                 },
                 &context.cwd,
             );
-            let rendered = human::status(&report, options);
-            (rendered, report.exit())
+            (human::status(&report, options), report.exit())
         }
         Command::Rollback { to } => {
             let report = rollback::run(
                 &rollback::Options {
                     file: cli.global.file.clone(),
-                    to,
+                    to: *to,
                 },
                 &context.cwd,
             );
-            let rendered = human::rollback(&report, options);
-            (rendered, report.exit())
+            (human::rollback(&report, options), report.exit())
+        }
+        Command::Verify { suite } => {
+            let report = verify::run(
+                &verify::Options {
+                    file: cli.global.file.clone(),
+                    suite: (*suite).into(),
+                    skip_eval: false,
+                },
+                &context.cwd,
+            );
+            (human::verify(&report, options), report.exit())
         }
         Command::Validate => {
             let report = validate::run(cli.global.file.as_deref(), &context.cwd);
@@ -132,8 +144,7 @@ where
             };
             (rendered, Exit::Success)
         }
-    };
-    emit(&rendered, exit, stdout, stderr)
+    }
 }
 
 /// Writes rendered output and returns the exit code.
