@@ -58,8 +58,12 @@ pub(super) fn render(manifest: &Manifest<Draft>) -> String {
         limits,
     };
     // Stable key order via serde_json::to_string then we rely on struct field order.
-    match serde_json::to_string_pretty(&doc) {
+    let mut text = match serde_json::to_string_pretty(&doc) {
         Ok(text) => text,
         Err(_) => "{\"schema_version\":1,\"tools\":[],\"limits\":{}}".to_owned(),
+    };
+    if !text.ends_with('\n') {
+        text.push('\n');
     }
+    text
 }
