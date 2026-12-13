@@ -194,6 +194,157 @@ pub fn version(options: Options) -> Rendered {
     })
 }
 
+#[derive(Debug, Serialize)]
+struct PlanDocument<'a> {
+    schema_version: u32,
+    command: &'static str,
+    manifest: Option<String>,
+    manifest_hash: Option<ManifestHash>,
+    status: Status,
+    changes: Vec<PlanChangeOut<'a>>,
+    capability_diff: CapabilityDiffOut,
+    boundary_check: BoundaryCheckOut<'a>,
+    checks: Vec<Check<'a>>,
+    summary: PlanSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<ErrorDetail<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+struct PlanChangeOut<'a> {
+    kind: &'a crate::commands::plan::ChangeKind,
+    summary: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct CapabilityDiffOut {
+    added: Vec<String>,
+    removed: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct BoundaryCheckOut<'a> {
+    status: &'a crate::commands::plan::BoundaryStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boundary_ref: Option<&'a str>,
+    counterexamples: &'a [String],
+}
+
+#[derive(Debug, Serialize)]
+struct PlanSummary {
+    errors: usize,
+    warnings: usize,
+    permission_increases: usize,
+}
+
+/// Renders a `plan` report (§2.5).
+#[must_use]
+pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendered {
+    use crate::commands::plan::Outcome as PlanOutcome;
+
+    let (status, findings) = match &report.outcome {
+        PlanOutcome::Planned(body) if report.errors() > 0 => {
+            (Status::Fail, body.findings.as_slice())
+        }
+        PlanOutcome::Planned(body) => (Status::Pass, body.findings.as_slice()),
+        PlanOutcome::Invalid(_) => (Status::Invalid, &[][..]),
+        PlanOutcome::Unloadable(_) | PlanOutcome::BadState(_) => (Status::Error, &[][..]),
+    };
+    if status == Status::Pass && options.verbosity == Verbosity::Quiet {
+        return Rendered::default();
+    }
+
+    let empty_counterexamples: &[String] = &[];
+    let not_configured = crate::commands::plan::BoundaryStatus::NotConfigured;
+    let (changes, capability_diff, boundary_check, permission_increases) = match &report.outcome {
+        PlanOutcome::Planned(body) => (
+            body.changes
+                .iter()
+                .map(|c| PlanChangeOut {
+                    kind: &c.kind,
+                    summary: &c.summary,
+                })
+                .collect(),
+            CapabilityDiffOut {
+                added: body
+                    .capability_diff
+                    .added
+                    .iter()
+                    .map(|c| c.as_str().to_owned())
+                    .collect(),
+                removed: body
+                    .capability_diff
+                    .removed
+                    .iter()
+                    .map(|c| c.as_str().to_owned())
+                    .collect(),
+            },
+            BoundaryCheckOut {
+                status: &body.boundary_check.status,
+                boundary_ref: body.boundary_check.boundary_ref.as_deref(),
+                counterexamples: &body.boundary_check.counterexamples,
+            },
+            body.capability_diff.added.len(),
+        ),
+        _ => (
+            Vec::new(),
+            CapabilityDiffOut {
+                added: Vec::new(),
+                removed: Vec::new(),
+            },
+            BoundaryCheckOut {
+                status: &not_configured,
+                boundary_ref: None,
+                counterexamples: empty_counterexamples,
+            },
+            0,
+        ),
+    };
+
+    let error = match &report.outcome {
+        PlanOutcome::Planned(_) => None,
+        PlanOutcome::Invalid(err) => Some(ErrorDetail {
+            kind: err.kind.as_str(),
+            path: Some(&err.path),
+            location: err.location,
+            message: err.reason.clone(),
+            fix: err.fix.clone(),
+        }),
+        PlanOutcome::Unloadable(err) => Some(ErrorDetail {
+            kind: err.kind(),
+            path: None,
+            location: None,
+            message: err.to_string(),
+            fix: err.fix(),
+        }),
+        PlanOutcome::BadState(err) => Some(ErrorDetail {
+            kind: "bad-state",
+            path: None,
+            location: None,
+            message: err.to_string(),
+            fix: ".harness/state.json を直すか、削除してから再度 plan してください。".to_owned(),
+        }),
+    };
+
+    document(&PlanDocument {
+        schema_version: SCHEMA_VERSION,
+        command: "plan",
+        manifest: report.file.as_ref().map(|file| file.display().to_string()),
+        manifest_hash: report.hash,
+        status,
+        changes,
+        capability_diff,
+        boundary_check,
+        checks: findings.iter().map(Check::from).collect(),
+        summary: PlanSummary {
+            errors: report.errors(),
+            warnings: report.warnings(),
+            permission_increases,
+        },
+        error,
+    })
+}
+
 /// Compact JSON that also escapes the control characters JSON allows raw
 /// (DEL and the C1 range), so that output shown on a terminal cannot carry
 /// terminal control sequences.

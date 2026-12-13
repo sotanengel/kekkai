@@ -3,6 +3,22 @@ Generate a default-deny sandbox for your AI agent in one command. plan catches o
 
 ## Usage
 
+### `kekkai plan`
+
+```sh
+kekkai plan
+kekkai plan --file path/to/harness.yaml
+kekkai plan --format json
+kekkai plan --out plan.json
+kekkai plan --detailed-exitcode
+```
+
+Compares the declaration with the last applied state (`.harness/state.json`),
+lists capability changes, and runs the same in-manifest rules as `validate`.
+On success it writes a plan record under `.harness/logs/` for a later `apply`.
+`--detailed-exitcode` exits with `2` when there are changes (check errors still
+exit with `1`). Live environment inspection is a stub until Docker apply lands.
+
 ### `kekkai validate`
 
 ```sh

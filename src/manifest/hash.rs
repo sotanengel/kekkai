@@ -6,6 +6,7 @@
 
 use std::fmt::{self, Write as _};
 
+use serde::de::{self, Deserialize, Deserializer, Visitor};
 use serde::{Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
 
@@ -102,6 +103,26 @@ impl fmt::Display for ManifestHash {
 impl Serialize for ManifestHash {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for ManifestHash {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HashVisitor;
+
+        impl Visitor<'_> for HashVisitor {
+            type Value = ManifestHash;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a sha256:<64 hex digits> string")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<ManifestHash, E> {
+                ManifestHash::parse(value).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(HashVisitor)
     }
 }
 

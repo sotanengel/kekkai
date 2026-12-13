@@ -8,7 +8,7 @@ use clap::Parser as _;
 
 use crate::cli::{self, Cli, Command, Format};
 use crate::color;
-use crate::commands::validate;
+use crate::commands::{plan, validate};
 use crate::exit_code::Exit;
 use crate::names;
 use crate::output::{Color, Options, Rendered, Verbosity, human, json};
@@ -58,6 +58,24 @@ where
     };
 
     let (rendered, exit) = match cli.command {
+        Command::Plan {
+            out,
+            detailed_exitcode,
+        } => {
+            let report = plan::run(
+                &plan::Options {
+                    file: cli.global.file.clone(),
+                    out,
+                    detailed_exitcode,
+                },
+                &context.cwd,
+            );
+            let rendered = match cli.global.format {
+                Format::Human => human::plan(&report, options),
+                Format::Json => json::plan(&report, options),
+            };
+            (rendered, report.exit())
+        }
         Command::Validate => {
             let report = validate::run(cli.global.file.as_deref(), &context.cwd);
             let rendered = match cli.global.format {
