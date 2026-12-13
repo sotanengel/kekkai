@@ -1,12 +1,17 @@
-//! `kekkai rollback`: point `current_version` at a previous release (§7.3).
+//! `kekkai rollback`: record a new release pointing to a previous version's artifacts (§7.3).
+//!
+//! FIX-008: Rollback creates a new version entry that copies/references the target
+//! release's artifacts, preserving history. Exit code 1 for failure cases.
 
+use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::discover;
 use crate::exit_code::Exit;
 use crate::load::{self, LoadError};
-use crate::state::{self, StateError};
+use crate::state::{self, ArtifactHashes, Release, StateError};
 
 /// Options for rollback.
 #[derive(Debug, Clone, Default)]
@@ -20,12 +25,14 @@ pub struct Options {
 /// Outcome.
 #[derive(Debug)]
 pub enum Outcome {
-    /// Current version was updated.
+    /// A new rollback version was recorded.
     RolledBack {
-        /// Version now current.
-        version: u32,
+        /// The new version number created by this rollback.
+        new_version: u32,
+        /// The version we rolled back from.
+        from_version: u32,
     },
-    /// Nothing to roll back to.
+    /// Nothing to roll back to (FIX-008: exit code 1).
     NothingToDo {
         /// Explanation.
         message: String,
@@ -48,7 +55,9 @@ impl Report {
     #[must_use]
     pub fn exit(&self) -> Exit {
         match &self.outcome {
-            Outcome::RolledBack { .. } | Outcome::NothingToDo { .. } => Exit::Success,
+            Outcome::RolledBack { .. } => Exit::Success,
+            // FIX-008: NothingToDo is a failure (exit code 1)
+            Outcome::NothingToDo { .. } => Exit::Failure,
             Outcome::Unloadable(_) | Outcome::BadState(_) => Exit::Usage,
         }
     }
@@ -56,6 +65,7 @@ impl Report {
 
 /// Runs rollback.
 #[must_use]
+#[allow(clippy::too_many_lines)] // Load, validate, copy artifacts, and update state are one pipeline.
 pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
     let path = match load::locate(options.file.as_deref(), cwd) {
         Ok(path) => path,
@@ -115,23 +125,90 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
         prev
     };
 
-    if !state.releases.iter().any(|r| r.version == target) {
+    // Find the target release to copy from
+    let Some(target_release) = state.releases.iter().find(|r| r.version == target).cloned() else {
         return Report {
             file: Some(shown),
             outcome: Outcome::NothingToDo {
                 message: format!("版 {target} のリリースが見つかりません。"),
             },
         };
+    };
+
+    // FIX-008: Create a new version entry that copies the target's artifacts
+    let from_version = state.current_version;
+    let new_version = state.current_version.saturating_add(1);
+    let new_release_dir = state::release_dir(&manifest_dir, new_version);
+    let target_release_dir = state::release_dir(&manifest_dir, target);
+
+    // Copy artifact files from target version to new version
+    if let Err(err) = fs::create_dir_all(&new_release_dir) {
+        return Report {
+            file: Some(shown),
+            outcome: Outcome::BadState(StateError::Io(err)),
+        };
     }
-    state.current_version = target;
+
+    for name in [
+        "docker-compose.yaml",
+        "egress-proxy.yaml",
+        "policy.json",
+        "manifest.snapshot.yaml",
+    ] {
+        let src = target_release_dir.join(name);
+        let dst = new_release_dir.join(name);
+        if let Err(err) = fs::copy(&src, &dst) {
+            // If source doesn't exist, try to continue (backward compat)
+            if err.kind() != io::ErrorKind::NotFound {
+                return Report {
+                    file: Some(shown),
+                    outcome: Outcome::BadState(StateError::Io(err)),
+                };
+            }
+        }
+    }
+
+    // Recompute artifact hashes from the new directory
+    let artifact_hashes = ArtifactHashes::from_release_dir(&new_release_dir);
+
+    // Create a new release entry
+    let new_release = Release {
+        version: new_version,
+        applied_at: now_rfc3339(),
+        manifest_hash: target_release.manifest_hash,
+        backend: target_release.backend.clone(),
+        capabilities: target_release.capabilities.clone(),
+        artifact_hashes,
+    };
+
+    state.releases.push(new_release);
+    state.current_version = new_version;
+
     if let Err(err) = state::save(&manifest_dir, &state) {
         return Report {
             file: Some(shown),
             outcome: Outcome::BadState(err),
         };
     }
+
+    // Write .applied marker
+    let _ = fs::write(
+        new_release_dir.join(".applied"),
+        format!("version={new_version}\nrollback_from={from_version}\nrollback_to={target}\n"),
+    );
+
     Report {
         file: Some(shown),
-        outcome: Outcome::RolledBack { version: target },
+        outcome: Outcome::RolledBack {
+            new_version,
+            from_version,
+        },
     }
+}
+
+fn now_rfc3339() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    format!("{secs}+00:00")
 }

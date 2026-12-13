@@ -15,7 +15,7 @@ use crate::load::{self, LoadError};
 use crate::manifest::error::SchemaError;
 use crate::manifest::hash::ManifestHash;
 use crate::rules;
-use crate::state::{self, Release, SCHEMA_VERSION, State, StateError};
+use crate::state::{self, ArtifactHashes, Release, SCHEMA_VERSION, State, StateError};
 use crate::{discover, manifest};
 
 /// Options for `kekkai apply`.
@@ -274,6 +274,13 @@ fn write_release(loaded: Loaded) -> Report {
             };
         }
     }
+    // Compute artifact hashes for drift detection (FIX-007)
+    let artifact_hashes = ArtifactHashes::compute(
+        &arts.docker_compose,
+        &arts.egress_proxy,
+        &arts.policy_json,
+        &arts.manifest_snapshot,
+    );
     let release = Release {
         version: next_version,
         applied_at: now_rfc3339(),
@@ -284,6 +291,7 @@ fn write_release(loaded: Loaded) -> Report {
             .iter()
             .map(|c| c.as_str().to_owned())
             .collect(),
+        artifact_hashes: Some(artifact_hashes),
     };
     let mut new_state = loaded.previous.unwrap_or(State {
         schema_version: SCHEMA_VERSION,

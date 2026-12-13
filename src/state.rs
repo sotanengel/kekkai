@@ -30,6 +30,83 @@ pub struct Release {
     pub backend: String,
     /// Capabilities granted by that release (§5.3).
     pub capabilities: Vec<String>,
+    /// SHA-256 hashes of the generated artifact files (FIX-007).
+    /// Missing field in old state files means "unknown/no drift check".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_hashes: Option<ArtifactHashes>,
+}
+
+/// SHA-256 hashes of release artifact files for drift detection (FIX-007).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactHashes {
+    /// Hash of docker-compose.yaml.
+    pub docker_compose: String,
+    /// Hash of egress-proxy.yaml.
+    pub egress_proxy: String,
+    /// Hash of policy.json.
+    pub policy_json: String,
+    /// Hash of manifest.snapshot.yaml.
+    pub manifest_snapshot: String,
+}
+
+impl ArtifactHashes {
+    /// Computes SHA-256 hashes of the given artifact contents.
+    #[must_use]
+    pub fn compute(
+        docker_compose: &str,
+        egress_proxy: &str,
+        policy_json: &str,
+        manifest_snapshot: &str,
+    ) -> Self {
+        use sha2::{Digest, Sha256};
+        let hash = |data: &str| -> String {
+            let digest: [u8; 32] = Sha256::digest(data.as_bytes()).into();
+            bytes_to_hex(&digest)
+        };
+        Self {
+            docker_compose: hash(docker_compose),
+            egress_proxy: hash(egress_proxy),
+            policy_json: hash(policy_json),
+            manifest_snapshot: hash(manifest_snapshot),
+        }
+    }
+
+    /// Computes hashes from files on disk. Returns None if any file is missing.
+    #[must_use]
+    pub fn from_release_dir(dir: &Path) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        let hash_file = |name: &str| -> Option<String> {
+            let path = dir.join(name);
+            let data = fs::read(&path).ok()?;
+            let digest: [u8; 32] = Sha256::digest(&data).into();
+            Some(bytes_to_hex(&digest))
+        };
+        Some(Self {
+            docker_compose: hash_file("docker-compose.yaml")?,
+            egress_proxy: hash_file("egress-proxy.yaml")?,
+            policy_json: hash_file("policy.json")?,
+            manifest_snapshot: hash_file("manifest.snapshot.yaml")?,
+        })
+    }
+
+    /// Compares self with another set of hashes, returning drift notes.
+    #[must_use]
+    pub fn diff(&self, actual: &Self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.docker_compose != actual.docker_compose {
+            notes.push("docker-compose.yaml が変更されています".to_string());
+        }
+        if self.egress_proxy != actual.egress_proxy {
+            notes.push("egress-proxy.yaml が変更されています".to_string());
+        }
+        if self.policy_json != actual.policy_json {
+            notes.push("policy.json が変更されています".to_string());
+        }
+        if self.manifest_snapshot != actual.manifest_snapshot {
+            notes.push("manifest.snapshot.yaml が変更されています".to_string());
+        }
+        notes
+    }
 }
 
 /// The contents of `.harness/state.json`.
@@ -142,6 +219,63 @@ pub fn release_dir(manifest_dir: &Path, version: u32) -> PathBuf {
         .join(format!("v{version}"))
 }
 
+/// Converts bytes to lowercase hex string.
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// Result of drift detection for a release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriftStatus {
+    /// No drift detected; all artifact hashes match.
+    InSync,
+    /// Release directory is missing entirely.
+    ReleaseMissing {
+        /// The version that is missing.
+        version: u32,
+    },
+    /// One or more artifact files have been modified.
+    Drifted {
+        /// Human-readable notes about what changed.
+        notes: Vec<String>,
+    },
+    /// No artifact hashes recorded (old state file); skip drift check.
+    Unknown,
+}
+
+/// Checks for drift between recorded hashes and actual files on disk.
+#[must_use]
+pub fn check_drift(manifest_dir: &Path, release: &Release) -> DriftStatus {
+    let dir = release_dir(manifest_dir, release.version);
+    if !dir.exists() {
+        return DriftStatus::ReleaseMissing {
+            version: release.version,
+        };
+    }
+    let Some(recorded) = &release.artifact_hashes else {
+        // Old state without hashes; skip drift detection
+        return DriftStatus::Unknown;
+    };
+    let Some(actual) = ArtifactHashes::from_release_dir(&dir) else {
+        // Some artifact files missing; treat as drift
+        return DriftStatus::Drifted {
+            notes: vec!["リリースディレクトリに必要なファイルが不足しています".to_string()],
+        };
+    };
+    let notes = recorded.diff(&actual);
+    if notes.is_empty() {
+        DriftStatus::InSync
+    } else {
+        DriftStatus::Drifted { notes }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SCHEMA_VERSION, State, load, state_path};
@@ -173,6 +307,7 @@ mod tests {
                 manifest_hash: hash,
                 backend: "docker".into(),
                 capabilities: vec!["tool:a:read".into(), "egress:h:443".into()],
+                artifact_hashes: None, // Old state without hashes
             }],
         };
         let path = state_path(&dir);
