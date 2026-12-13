@@ -1,0 +1,330 @@
+//! `kekkai apply`: write a release and update last-applied state (§7).
+//!
+//! Writes compose / Envoy / policy / snapshot under `.harness/releases/vN/`
+//! and updates `state.json`. Container start (`docker compose up`) is deferred.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::capability::enumerate;
+use crate::exit_code::Exit;
+use crate::generate;
+use crate::load::{self, LoadError};
+use crate::manifest::error::SchemaError;
+use crate::manifest::hash::ManifestHash;
+use crate::rules;
+use crate::state::{self, Release, SCHEMA_VERSION, State, StateError};
+use crate::{discover, manifest};
+
+/// Options for `kekkai apply`.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Manifest path override.
+    pub file: Option<PathBuf>,
+    /// Skip interactive approval (CI). Checks still run.
+    pub auto_approve: bool,
+}
+
+/// Outcome of apply.
+#[derive(Debug)]
+pub enum Outcome {
+    /// A new release was written.
+    Applied {
+        /// Version number written.
+        version: u32,
+        /// Directory of the release.
+        release_dir: PathBuf,
+    },
+    /// Checks failed; nothing was written.
+    CheckFailed {
+        /// How many error findings blocked apply.
+        errors: usize,
+    },
+    /// Schema invalid.
+    Invalid(SchemaError),
+    /// Manifest unreadable.
+    Unloadable(LoadError),
+    /// State unreadable / unwritable.
+    BadState(StateError),
+    /// Release files could not be written.
+    Io {
+        /// Path that failed.
+        path: PathBuf,
+        /// Cause.
+        err: io::Error,
+    },
+}
+
+/// Report for rendering.
+#[derive(Debug)]
+pub struct Report {
+    /// Manifest path shown to the user.
+    pub file: Option<PathBuf>,
+    /// Hash when known.
+    pub hash: Option<ManifestHash>,
+    /// Result.
+    pub outcome: Outcome,
+}
+
+impl Report {
+    /// Exit code.
+    #[must_use]
+    pub fn exit(&self) -> Exit {
+        match &self.outcome {
+            Outcome::Applied { .. } => Exit::Success,
+            Outcome::CheckFailed { .. } => Exit::Failure,
+            Outcome::Invalid(_)
+            | Outcome::Unloadable(_)
+            | Outcome::BadState(_)
+            | Outcome::Io { .. } => Exit::Usage,
+        }
+    }
+}
+
+/// Runs apply.
+#[must_use]
+pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
+    let _ = options.auto_approve;
+    let loaded = match load_for_apply(options, cwd) {
+        Ok(loaded) => loaded,
+        Err(report) => return report,
+    };
+    let errors = count_blocking_errors(&loaded);
+    if errors > 0 {
+        return Report {
+            file: Some(loaded.shown),
+            hash: Some(loaded.hash),
+            outcome: Outcome::CheckFailed { errors },
+        };
+    }
+    write_release(loaded)
+}
+
+struct Loaded {
+    shown: PathBuf,
+    hash: ManifestHash,
+    manifest_dir: PathBuf,
+    text: String,
+    parsed: crate::manifest::ParsedManifest,
+    previous: Option<State>,
+    declared: crate::capability::CapabilitySet,
+}
+
+#[allow(clippy::result_large_err)]
+fn load_for_apply(options: &Options, cwd: &io::Result<PathBuf>) -> Result<Loaded, Report> {
+    let path = load::locate(options.file.as_deref(), cwd).map_err(|err| Report {
+        file: options.file.clone(),
+        hash: None,
+        outcome: Outcome::Unloadable(err),
+    })?;
+    let shown = match (options.file.as_deref(), cwd) {
+        (Some(file), _) => file.to_path_buf(),
+        (None, Ok(cwd)) => discover::relative_to(cwd, &path),
+        (None, Err(_)) => path.clone(),
+    };
+    let bytes = load::read(&path).map_err(|err| Report {
+        file: Some(shown.clone()),
+        hash: None,
+        outcome: Outcome::Unloadable(err),
+    })?;
+    let hash = ManifestHash::of(&bytes);
+    let manifest_dir = path
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let text = std::str::from_utf8(&bytes)
+        .map(str::to_owned)
+        .map_err(|err| Report {
+            file: Some(shown.clone()),
+            hash: Some(hash),
+            outcome: Outcome::Unloadable(LoadError::Unreadable {
+                path: path.clone(),
+                source: io::Error::new(io::ErrorKind::InvalidData, err),
+            }),
+        })?;
+    let parsed = manifest::parse_manifest(&text).map_err(|err| Report {
+        file: Some(shown.clone()),
+        hash: Some(hash),
+        outcome: Outcome::Invalid(err),
+    })?;
+    let previous = state::load(&manifest_dir).map_err(|err| Report {
+        file: Some(shown.clone()),
+        hash: Some(hash),
+        outcome: Outcome::BadState(err),
+    })?;
+    let declared = enumerate(&parsed.manifest);
+    Ok(Loaded {
+        shown,
+        hash,
+        manifest_dir,
+        text,
+        parsed,
+        previous,
+        declared,
+    })
+}
+
+fn count_blocking_errors(loaded: &Loaded) -> usize {
+    let prev_caps = loaded
+        .previous
+        .as_ref()
+        .map(State::current_capabilities)
+        .unwrap_or_default();
+    let diff = crate::capability::CapabilityDiff::between(&prev_caps, &loaded.declared);
+    let checked = rules::check_plan(&loaded.parsed.manifest, &diff, rules::today_utc());
+    let mut errors = checked
+        .findings
+        .iter()
+        .filter(|d| d.severity == crate::diagnostic::Severity::Error)
+        .count();
+    if let Some(boundary_ref) = &loaded.parsed.manifest.boundary {
+        let bpath = loaded.manifest_dir.join(boundary_ref.reference.as_str());
+        match fs::read_to_string(&bpath).and_then(|t| {
+            crate::boundary::parse(&t)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.reason))
+        }) {
+            Ok(boundary) => {
+                let outcome =
+                    crate::boundary::check(&loaded.parsed.manifest, &loaded.declared, &boundary);
+                if !outcome.counterexamples.is_empty() {
+                    errors = errors.saturating_add(outcome.counterexamples.len());
+                }
+            }
+            Err(_) => errors = errors.saturating_add(1),
+        }
+    }
+    errors
+}
+
+fn write_release(loaded: Loaded) -> Report {
+    let next_version = loaded
+        .previous
+        .as_ref()
+        .map_or(1, |s| s.current_version.saturating_add(1));
+    let release_dir = state::release_dir(&loaded.manifest_dir, next_version);
+    if let Err(err) = fs::create_dir_all(&release_dir) {
+        return Report {
+            file: Some(loaded.shown),
+            hash: Some(loaded.hash),
+            outcome: Outcome::Io {
+                path: release_dir,
+                err,
+            },
+        };
+    }
+    let arts = generate::artifacts(&loaded.parsed.manifest, &loaded.text, loaded.hash);
+    for (name, contents) in [
+        ("docker-compose.yaml", arts.docker_compose.as_str()),
+        ("egress-proxy.yaml", arts.egress_proxy.as_str()),
+        ("policy.json", arts.policy_json.as_str()),
+        ("manifest.snapshot.yaml", arts.manifest_snapshot.as_str()),
+    ] {
+        let out = release_dir.join(name);
+        if let Err(err) = fs::write(&out, contents) {
+            return Report {
+                file: Some(loaded.shown),
+                hash: Some(loaded.hash),
+                outcome: Outcome::Io { path: out, err },
+            };
+        }
+    }
+    let release = Release {
+        version: next_version,
+        applied_at: now_rfc3339(),
+        manifest_hash: loaded.hash,
+        backend: "docker".into(),
+        capabilities: loaded
+            .declared
+            .iter()
+            .map(|c| c.as_str().to_owned())
+            .collect(),
+    };
+    let mut new_state = loaded.previous.unwrap_or(State {
+        schema_version: SCHEMA_VERSION,
+        current_version: 0,
+        releases: Vec::new(),
+    });
+    new_state.current_version = next_version;
+    new_state.releases.push(release);
+    if let Err(err) = state::save(&loaded.manifest_dir, &new_state) {
+        return Report {
+            file: Some(loaded.shown),
+            hash: Some(loaded.hash),
+            outcome: Outcome::BadState(err),
+        };
+    }
+    let _ = fs::write(
+        release_dir.join(".applied"),
+        format!("version={next_version}\nhash={}\n", loaded.hash),
+    );
+    Report {
+        file: Some(loaded.shown),
+        hash: Some(loaded.hash),
+        outcome: Outcome::Applied {
+            version: next_version,
+            release_dir,
+        },
+    }
+}
+
+fn now_rfc3339() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    format!("{secs}+00:00")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Options, Outcome, run};
+    use crate::exit_code::Exit;
+    use crate::names;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_init() -> PathBuf {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "kekkai-apply-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let init = crate::commands::init::run(
+            &crate::commands::init::Options {
+                dir: Some(dir.clone()),
+            },
+            &Ok(dir.clone()),
+        );
+        assert_eq!(init.exit(), Exit::Success);
+        dir
+    }
+
+    #[test]
+    fn apply_after_init_writes_release_and_state() {
+        let dir = temp_init();
+        let report = run(
+            &Options {
+                file: Some(dir.join(names::MANIFEST_FILE)),
+                auto_approve: true,
+            },
+            &Ok(dir.clone()),
+        );
+        assert_eq!(report.exit(), Exit::Success, "{:?}", report.outcome);
+        let Outcome::Applied {
+            version,
+            release_dir,
+        } = &report.outcome
+        else {
+            panic!("{:?}", report.outcome);
+        };
+        assert_eq!(*version, 1);
+        assert!(release_dir.join("docker-compose.yaml").is_file());
+        assert!(release_dir.join("egress-proxy.yaml").is_file());
+        assert!(release_dir.join("policy.json").is_file());
+        assert!(dir.join(names::STATE_DIR).join("state.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
