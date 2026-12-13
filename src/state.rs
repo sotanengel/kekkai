@@ -115,6 +115,33 @@ pub fn load(manifest_dir: &Path) -> Result<Option<State>, StateError> {
     }
 }
 
+/// Writes `state` atomically (temp file + rename).
+///
+/// # Errors
+///
+/// Returns [`StateError::Io`] when the directory or file cannot be written.
+pub fn save(manifest_dir: &Path, state: &State) -> Result<(), StateError> {
+    let dir = manifest_dir.join(names::STATE_DIR);
+    fs::create_dir_all(&dir).map_err(StateError::Io)?;
+    let path = state_path(manifest_dir);
+    let tmp = dir.join(format!(".{STATE_FILE}.tmp"));
+    let bytes = serde_json::to_vec_pretty(state).map_err(|err| {
+        StateError::Io(io::Error::new(io::ErrorKind::InvalidData, err.to_string()))
+    })?;
+    fs::write(&tmp, bytes).map_err(StateError::Io)?;
+    fs::rename(&tmp, &path).map_err(StateError::Io)?;
+    Ok(())
+}
+
+/// Directory for release `version` under `.harness/releases/`.
+#[must_use]
+pub fn release_dir(manifest_dir: &Path, version: u32) -> PathBuf {
+    manifest_dir
+        .join(names::STATE_DIR)
+        .join("releases")
+        .join(format!("v{version}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SCHEMA_VERSION, State, load, state_path};

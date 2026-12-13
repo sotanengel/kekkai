@@ -23,6 +23,165 @@ const CONTINUATION: &str = "          ";
 /// How many rule IDs share a line in the list of rules not run.
 const IDS_PER_LINE: usize = 7;
 
+/// Renders an `apply` report.
+#[must_use]
+pub fn apply(report: &crate::commands::apply::Report, options: Options) -> Rendered {
+    use crate::commands::apply::Outcome;
+    match &report.outcome {
+        Outcome::Applied {
+            version,
+            release_dir,
+        } => {
+            if options.verbosity == Verbosity::Quiet {
+                return Rendered::default();
+            }
+            Rendered {
+                stdout: format!(
+                    "{}: 版 v{version} を書き出しました（{}）。\n",
+                    paint("apply成功", GREEN, options.color.stdout),
+                    release_dir.display()
+                ),
+                ..Rendered::default()
+            }
+        }
+        Outcome::CheckFailed { errors } => Rendered {
+            stderr: format!(
+                "{}: 検査エラーが {errors} 件あるため適用しません。先に {} plan を直してください。\n",
+                paint("apply失敗", RED, options.color.stderr),
+                names::COMMAND
+            ),
+            ..Rendered::default()
+        },
+        Outcome::Invalid(err) => Rendered {
+            stderr: format!(
+                "{}: スキーマ違反のため適用できません。\n{}\n",
+                paint("apply失敗", RED, options.color.stderr),
+                err.reason
+            ),
+            ..Rendered::default()
+        },
+        Outcome::Unloadable(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n  修正: {}\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                err.fix()
+            ),
+            ..Rendered::default()
+        },
+        Outcome::BadState(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n",
+                paint(names::COMMAND, RED, options.color.stderr)
+            ),
+            ..Rendered::default()
+        },
+        Outcome::Io { path, err } => Rendered {
+            stderr: format!(
+                "{}: {} を書けません（{err}）。\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                path.display()
+            ),
+            ..Rendered::default()
+        },
+    }
+}
+
+/// Renders a `status` report.
+#[must_use]
+pub fn status(report: &crate::commands::status::Report, options: Options) -> Rendered {
+    use crate::backend::Actual;
+    use crate::commands::status::Outcome;
+    match &report.outcome {
+        Outcome::Ready {
+            version,
+            manifest_hash,
+            actual,
+        } => {
+            if options.verbosity == Verbosity::Quiet {
+                return Rendered::default();
+            }
+            let ver = version.map_or_else(|| "未適用".to_owned(), |v| format!("v{v}"));
+            let hash = manifest_hash.as_deref().unwrap_or("-");
+            let actual_line = match actual {
+                Actual::NotApplied => "actual: 未起動（ファイル適用のみ）",
+                Actual::InSync => "actual: 同期",
+                Actual::Drift { notes } => {
+                    return Rendered {
+                        stdout: format!(
+                            "適用版: {ver}\nhash: {hash}\nactual: drift\n{}\n",
+                            notes.join("\n")
+                        ),
+                        ..Rendered::default()
+                    };
+                }
+            };
+            Rendered {
+                stdout: format!("適用版: {ver}\nhash: {hash}\n{actual_line}\n"),
+                ..Rendered::default()
+            }
+        }
+        Outcome::Unloadable(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n  修正: {}\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                err.fix()
+            ),
+            ..Rendered::default()
+        },
+        Outcome::BadState(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n",
+                paint(names::COMMAND, RED, options.color.stderr)
+            ),
+            ..Rendered::default()
+        },
+    }
+}
+
+/// Renders a `rollback` report.
+#[must_use]
+pub fn rollback(report: &crate::commands::rollback::Report, options: Options) -> Rendered {
+    use crate::commands::rollback::Outcome;
+    match &report.outcome {
+        Outcome::RolledBack { version } => {
+            if options.verbosity == Verbosity::Quiet {
+                return Rendered::default();
+            }
+            Rendered {
+                stdout: format!(
+                    "{}: 現在版を v{version} に戻しました。\n",
+                    paint("rollback成功", GREEN, options.color.stdout)
+                ),
+                ..Rendered::default()
+            }
+        }
+        Outcome::NothingToDo { message } => {
+            if options.verbosity == Verbosity::Quiet {
+                return Rendered::default();
+            }
+            Rendered {
+                stdout: format!("{message}\n"),
+                ..Rendered::default()
+            }
+        }
+        Outcome::Unloadable(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n  修正: {}\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                err.fix()
+            ),
+            ..Rendered::default()
+        },
+        Outcome::BadState(err) => Rendered {
+            stderr: format!(
+                "{}: {err}\n",
+                paint(names::COMMAND, RED, options.color.stderr)
+            ),
+            ..Rendered::default()
+        },
+    }
+}
+
 /// Renders an `init` report.
 #[must_use]
 pub fn init(report: &crate::commands::init::Report, options: Options) -> Rendered {

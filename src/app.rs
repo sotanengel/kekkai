@@ -8,7 +8,7 @@ use clap::Parser as _;
 
 use crate::cli::{self, Cli, Command, Format};
 use crate::color;
-use crate::commands::{init, plan, validate};
+use crate::commands::{apply, init, plan, rollback, status, validate};
 use crate::exit_code::Exit;
 use crate::names;
 use crate::output::{Color, Options, Rendered, Verbosity, human, json};
@@ -79,6 +79,38 @@ where
                 Format::Human => human::plan(&report, options),
                 Format::Json => json::plan(&report, options),
             };
+            (rendered, report.exit())
+        }
+        Command::Apply { auto_approve } => {
+            let report = apply::run(
+                &apply::Options {
+                    file: cli.global.file.clone(),
+                    auto_approve,
+                },
+                &context.cwd,
+            );
+            let rendered = human::apply(&report, options);
+            (rendered, report.exit())
+        }
+        Command::Status => {
+            let report = status::run(
+                &status::Options {
+                    file: cli.global.file.clone(),
+                },
+                &context.cwd,
+            );
+            let rendered = human::status(&report, options);
+            (rendered, report.exit())
+        }
+        Command::Rollback { to } => {
+            let report = rollback::run(
+                &rollback::Options {
+                    file: cli.global.file.clone(),
+                    to,
+                },
+                &context.cwd,
+            );
+            let rendered = human::rollback(&report, options);
             (rendered, report.exit())
         }
         Command::Validate => {

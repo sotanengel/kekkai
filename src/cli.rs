@@ -120,6 +120,23 @@ pub enum Command {
         )]
         detailed_exitcode: bool,
     },
+    /// Writes a release from the declaration.
+    #[command(about = "宣言を適用してリリースを書き出す")]
+    Apply {
+        /// Skip interactive approval (still runs checks).
+        #[arg(long, help = "確認プロンプトを省略する（CI用。検査は行う）")]
+        auto_approve: bool,
+    },
+    /// Shows last-applied version and drift notes.
+    #[command(about = "適用版とdriftを表示する")]
+    Status,
+    /// Points `current_version` at a previous release.
+    #[command(about = "直前または指定の版へrollbackする")]
+    Rollback {
+        /// Version to restore.
+        #[arg(long, value_name = "N", help = "戻す版番号（省略時は直前の版）")]
+        to: Option<u32>,
+    },
     /// Checks the manifest's syntax and schema only.
     #[command(about = "宣言ファイルの構文・スキーマ検査のみ行う")]
     Validate,
