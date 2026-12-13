@@ -417,6 +417,32 @@ pub(super) fn e008_nonpositive(input: Input<'_>) -> Vec<Diagnostic> {
             "正の数（例: 2.00）を書いてください。",
         ));
     }
+    // FIX-015: Check time.per_task is positive
+    if let Some(duration) = limits.time.per_task
+        && duration.seconds() == 0
+    {
+        out.push(Diagnostic::new(
+            RuleId::MissingLimit,
+            FieldPath::root()
+                .field("limits")
+                .field("time")
+                .field("per_task"),
+            "limits.time.per_task が 0 です。0以下では暴走を止められません。",
+            "正の時間（例: 30m）を書いてください。",
+        ));
+    }
+    // FIX-015: Check tool_calls.per_task is positive
+    if limits.tool_calls.per_task == 0 {
+        out.push(Diagnostic::new(
+            RuleId::MissingLimit,
+            FieldPath::root()
+                .field("limits")
+                .field("tool_calls")
+                .field("per_task"),
+            "limits.tool_calls.per_task が 0 です。0以下では暴走を止められません。",
+            "正の数（例: 200）を書いてください。",
+        ));
+    }
     out
 }
 
@@ -1029,6 +1055,171 @@ pub(super) fn w010_dns_open(input: Input<'_>) -> Vec<Diagnostic> {
                 .field("dns"),
             "runtime.network.dns が open です。任意のホストを解決できるため、データ漏洩のリスクがあります。",
             "dns: restricted を使用して、egress で宣言されたホストのみ解決可能にしてください。",
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+/// FIX-015: W011 - Approvers empty when approval required.
+pub(super) fn w011_approvers_empty(input: Input<'_>) -> Vec<Diagnostic> {
+    use crate::manifest::model::{Approval, ApprovalDefault};
+
+    let m = input.manifest;
+    // Check if any tool requires approval or default requires approval
+    let approval_needed = m.approvals.default != ApprovalDefault::Disabled
+        || m.tools.iter().any(|t| t.approval == Approval::Required);
+
+    if approval_needed && m.approvals.approvers.is_empty() {
+        vec![Diagnostic::new(
+            RuleId::ApproversEmpty,
+            FieldPath::root().field("approvals").field("approvers"),
+            "承認が必要ですが approvals.approvers が空です。承認を処理する人がいません。",
+            "approvals.approvers に承認者を追加してください（例: [\"team:platform\"]）。",
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+/// FIX-015: W012 - `per_day_usd` < `per_task_usd`.
+pub(super) fn w012_daily_below_task(input: Input<'_>) -> Vec<Diagnostic> {
+    let Some(limits) = &input.manifest.limits else {
+        return Vec::new();
+    };
+    let Some(per_task) = limits.cost.per_task_usd else {
+        return Vec::new();
+    };
+    let Some(per_day) = limits.cost.per_day_usd else {
+        return Vec::new();
+    };
+    if per_day.get() < per_task.get() {
+        vec![Diagnostic::new(
+            RuleId::DailyLimitBelowTask,
+            FieldPath::root()
+                .field("limits")
+                .field("cost")
+                .field("per_day_usd"),
+            format!(
+                "per_day_usd ({}) が per_task_usd ({}) より小さいです。1タスクですら上限を超えます。",
+                per_day.get(),
+                per_task.get()
+            ),
+            "per_day_usd を per_task_usd 以上に設定してください。",
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Memory above this is considered extreme (FIX-015).
+const EXTREME_MEMORY_BYTES: u64 = 64 * 1024 * 1024 * 1024; // 64Gi
+
+/// FIX-015: W013 - Extreme resources.
+pub(super) fn w013_extreme_resources(input: Input<'_>) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let resources = &input.manifest.runtime.resources;
+
+    // Check for extreme memory
+    if resources.memory.bytes() > EXTREME_MEMORY_BYTES {
+        out.push(Diagnostic::new(
+            RuleId::ExtremeResources,
+            FieldPath::root()
+                .field("runtime")
+                .field("resources")
+                .field("memory"),
+            format!(
+                "memory が {} です。64Gi を超えており、極端に大きな値です。",
+                resources.memory
+            ),
+            "本当に必要か確認し、必要であれば waiver を追加してください。",
+        ));
+    }
+
+    out
+}
+
+/// FIX-015: W014 - Timeout mismatch.
+pub(super) fn w014_timeout_mismatch(input: Input<'_>) -> Vec<Diagnostic> {
+    let Some(limits) = &input.manifest.limits else {
+        return Vec::new();
+    };
+    let Some(per_task) = limits.time.per_task else {
+        return Vec::new();
+    };
+    let timeout = input.manifest.runtime.resources.timeout;
+
+    let timeout_secs = timeout.seconds();
+    let per_task_secs = per_task.seconds();
+
+    if timeout_secs == per_task_secs {
+        Vec::new()
+    } else {
+        vec![Diagnostic::new(
+            RuleId::TimeoutMismatch,
+            FieldPath::root()
+                .field("limits")
+                .field("time")
+                .field("per_task"),
+            format!(
+                "resources.timeout ({timeout}) と limits.time.per_task ({per_task}) が異なります。混乱を招く可能性があります。"
+            ),
+            format!("両方を同じ値（例: {timeout}）に揃えることを推奨します。"),
+        )]
+    }
+}
+
+/// FIX-027: W015 - Duplicate egress hosts.
+pub(super) fn w015_duplicate_egress(input: Input<'_>) -> Vec<Diagnostic> {
+    use std::collections::HashMap;
+
+    let mut host_counts: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, egress) in input.manifest.runtime.network.egress.iter().enumerate() {
+        let host = egress.host.text().as_str();
+        host_counts.entry(host).or_default().push(i);
+    }
+
+    let mut out = Vec::new();
+    for (host, indices) in host_counts {
+        if indices.len() > 1 {
+            out.push(Diagnostic::new(
+                RuleId::DuplicateEgress,
+                FieldPath::root()
+                    .field("runtime")
+                    .field("network")
+                    .field("egress")
+                    .index(indices[1]),
+                format!("egress のホスト \"{host}\" が複数回宣言されています（インデックス: {indices:?}）。"),
+                "重複を削除してください。",
+            ));
+        }
+    }
+    out
+}
+
+/// Cost below this is considered extremely small (FIX-027).
+const COST_WARN_LOW_USD: f64 = 0.01;
+
+/// FIX-027: W016 - Cost limit too low.
+pub(super) fn w016_cost_limit_too_low(input: Input<'_>) -> Vec<Diagnostic> {
+    let Some(limits) = &input.manifest.limits else {
+        return Vec::new();
+    };
+    let Some(usd) = limits.cost.per_task_usd else {
+        return Vec::new();
+    };
+    if usd.get() > 0.0 && usd.get() < COST_WARN_LOW_USD {
+        vec![Diagnostic::new(
+            RuleId::CostLimitTooLow,
+            FieldPath::root()
+                .field("limits")
+                .field("cost")
+                .field("per_task_usd"),
+            format!(
+                "limits.cost.per_task_usd が {} で、{COST_WARN_LOW_USD} 未満です。正常な動作が困難な可能性があります。",
+                usd.get()
+            ),
+            "意図した上限か確認してください。",
         )]
     } else {
         Vec::new()

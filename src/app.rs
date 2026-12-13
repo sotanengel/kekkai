@@ -158,12 +158,15 @@ fn dispatch(cli: &Cli, options: Options, context: &Context) -> (Rendered, Exit) 
             suite,
             against_plan,
         } => {
+            // FIX-023: Detect explicit --suite eval request
+            let eval_explicit = *suite == cli::VerifySuite::Eval;
             let report = verify::run(
                 &verify::Options {
                     file: cli.global.file.clone(),
                     suite: (*suite).into(),
                     skip_eval: false,
                     against_plan: against_plan.clone(),
+                    eval_explicit,
                 },
                 &context.cwd,
             );

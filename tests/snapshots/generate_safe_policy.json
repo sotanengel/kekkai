@@ -6,19 +6,40 @@
       "irreversible": false,
       "approval_required": false,
       "network": "none",
-      "filesystem": "read-only"
+      "filesystem": "read-only",
+      "input_trust": "trusted"
     },
     {
       "name": "slack-draft",
       "irreversible": true,
       "approval_required": true,
       "network": "egress-declared",
-      "filesystem": "none"
+      "filesystem": "none",
+      "input_trust": "trusted"
     }
   ],
   "limits": {
     "per_task_usd": 2.0,
     "per_task_seconds": 1800,
     "tool_calls_per_task": 200
-  }
+  },
+  "egress": [
+    {
+      "host": "api.anthropic.com",
+      "port": 443
+    },
+    {
+      "host": "slack.com",
+      "port": 443
+    }
+  ],
+  "credential_tools": [
+    {
+      "credential": "slack-bot-token",
+      "tools": [
+        "slack-draft"
+      ]
+    }
+  ],
+  "approvals_default": "required-for-irreversible"
 }

@@ -78,4 +78,9 @@ exit: 1
             ref: ./boundary.yaml
           を追加し、組織の上限ファイルを用意してください。
 
-validate失敗: エラー 8、警告 5。
+  [HARNESS-W011] 承認が必要ですがapproversが設定されていません
+    場所: approvals.approvers (harness.yaml)
+    理由: 承認が必要ですが approvals.approvers が空です。承認を処理する人がいません。
+    修正: approvals.approvers に承認者を追加してください（例: ["team:platform"]）。
+
+validate失敗: エラー 8、警告 6。

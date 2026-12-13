@@ -3,6 +3,32 @@ Generate a default-deny sandbox for your AI agent in one command. plan catches o
 
 ## Usage
 
+### Command Flow
+
+The typical workflow is:
+
+```
+kekkai init → kekkai plan → kekkai verify → kekkai apply → kekkai status → (kekkai rollback)
+```
+
+1. **init**: Generate a secure-by-default manifest template
+2. **plan**: Preview changes and run lint rules
+3. **verify**: Run policy/injection tests and eval hooks
+4. **apply**: Write the release artifacts
+5. **status**: Check the current applied version and drift
+6. **rollback**: Revert to a previous version
+
+### `kekkai init`
+
+```sh
+kekkai init
+kekkai init ./my-agent
+kekkai init --name my-agent --backend docker
+kekkai init --force  # Overwrite existing harness.yaml
+```
+
+Scaffolds a default-deny project layout with a secure manifest template.
+
 ### `kekkai plan`
 
 ```sh
@@ -17,7 +43,55 @@ Compares the declaration with the last applied state (`.harness/state.json`),
 lists capability changes, and runs the same in-manifest rules as `validate`.
 On success it writes a plan record under `.harness/logs/` for a later `apply`.
 `--detailed-exitcode` exits with `2` when there are changes (check errors still
-exit with `1`). Live environment inspection is a stub until Docker apply lands.
+exit with `1`).
+
+### `kekkai verify`
+
+```sh
+kekkai verify
+kekkai verify --suite policy     # Policy unit tests only
+kekkai verify --suite injection  # Injection mock tests only
+kekkai verify --suite eval       # Eval hook only
+kekkai verify --suite all        # All suites (default)
+kekkai verify --against-plan plan.json
+```
+
+Runs verification suites: policy unit tests, injection mock tests, and eval hooks.
+When permission increases are detected (via `--against-plan`), injection tests
+are required before apply.
+
+**Security note**: `verify --suite eval` runs `verification.eval.command` from
+the manifest. Do not run verify on untrusted manifests without reviewing the
+eval command first.
+
+### `kekkai apply`
+
+```sh
+kekkai apply
+kekkai apply --auto-approve  # Skip confirmation prompt (for CI)
+kekkai apply --plan plan.json
+```
+
+Writes a release from the declaration. Requires passing plan and (when
+permissions increase) verify before proceeding.
+
+### `kekkai status`
+
+```sh
+kekkai status
+```
+
+Shows the last-applied version, manifest hash, and any drift from the applied
+state.
+
+### `kekkai rollback`
+
+```sh
+kekkai rollback         # Rollback to previous version
+kekkai rollback --to 3  # Rollback to specific version
+```
+
+Points `current_version` at a previous release.
 
 ### `kekkai validate`
 
@@ -65,8 +139,32 @@ and `fix`), and `summary` (`errors` and `warnings`).
 | Code | Meaning |
 | --- | --- |
 | `0` | No errors. Warnings may still be reported. |
-| `1` | One or more rules reported an error. |
+| `1` | One or more rules reported an error, or verify/apply failed. |
 | `2` | The manifest could not be checked: it is missing or unreadable, is not valid YAML, or breaks the schema (for example an unknown field or a duplicate tool or credential name). Invalid command-line arguments also exit with `2`. |
+| `3` | Reserved for Docker/runtime connection failure (not yet implemented). |
+
+## Security Considerations
+
+### Trust Boundary for verify
+
+The `verify --suite eval` command runs `verification.eval.command` from the
+manifest. This is intentional—it allows custom evaluation hooks—but means you
+should **not run verify on untrusted manifests** without first reviewing the
+eval command.
+
+### What kekkai Does NOT Guarantee
+
+- **Runtime enforcement**: kekkai generates artifacts and validates manifests,
+  but does not currently run containers or enforce limits at runtime. The
+  generated `policy.json` and other artifacts are inputs to a runtime harness.
+- **Network isolation**: Egress rules are declarations; actual network
+  enforcement depends on the runtime environment (Docker network policies,
+  Envoy sidecar, etc.).
+- **Credential security**: kekkai warns about credentials in manifests and
+  broad scopes, but does not validate that credentials are actually secure
+  or properly rotated.
+- **Complete static analysis**: While kekkai catches many common issues,
+  it cannot detect all possible security problems in tool implementations.
 
 ## Development
 

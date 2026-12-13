@@ -78,6 +78,11 @@ exit: 1
             ref: ./boundary.yaml
           を追加し、組織の上限ファイルを用意してください。
 
+  [HARNESS-W011] 承認が必要ですがapproversが設定されていません
+    場所: approvals.approvers (harness.yaml)
+    理由: 承認が必要ですが approvals.approvers が空です。承認を処理する人がいません。
+    修正: approvals.approvers に承認者を追加してください（例: ["team:platform"]）。
+
 検査したルール:
   合格  [HARNESS-E001] 検査内容: toolの権限がruntimeの宣言を超えています
   検出  [HARNESS-E002] 検査内容: irreversibleなtoolに承認ゲートがありません（1件）
@@ -105,5 +110,11 @@ exit: 1
   検出  [HARNESS-W008] 検査内容: boundaryが設定されていません（1件）
   検出  [HARNESS-W009] 検査内容: credentialが未使用または不適切に使用されています（1件）
   合格  [HARNESS-W010] 検査内容: DNS解決がopenです
+  検出  [HARNESS-W011] 検査内容: 承認が必要ですがapproversが設定されていません（1件）
+  合格  [HARNESS-W012] 検査内容: per_day_usdがper_task_usdより小さいです
+  合格  [HARNESS-W013] 検査内容: resourcesの値が極端です
+  合格  [HARNESS-W014] 検査内容: resources.timeoutとlimits.time.per_taskが一致しません
+  合格  [HARNESS-W015] 検査内容: egressに重複したホストがあります
+  合格  [HARNESS-W016] 検査内容: コスト上限が極端に小さい値です
 
-validate失敗: エラー 8、警告 5。
+validate失敗: エラー 8、警告 6。
