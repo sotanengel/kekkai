@@ -15,6 +15,7 @@ pub mod commands;
 pub mod diagnostic;
 pub mod discover;
 pub mod exit_code;
+pub mod generate;
 pub mod load;
 pub mod manifest;
 pub mod names;

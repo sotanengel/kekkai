@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "tools": [
+    {
+      "name": "doc-search",
+      "irreversible": false,
+      "approval_required": false,
+      "network": "none",
+      "filesystem": "read-only"
+    },
+    {
+      "name": "slack-draft",
+      "irreversible": true,
+      "approval_required": true,
+      "network": "egress-declared",
+      "filesystem": "none"
+    }
+  ],
+  "limits": {
+    "per_task_usd": 2.0,
+    "per_task_seconds": 1800,
+    "tool_calls_per_task": 200
+  }
+}
