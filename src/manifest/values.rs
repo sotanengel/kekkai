@@ -467,6 +467,12 @@ impl Date {
     pub const fn day(self) -> u8 {
         self.day
     }
+
+    /// Builds a date whose parts are already known to be valid (callers only).
+    #[must_use]
+    pub(crate) const fn from_ymd_unchecked(year: u16, month: u8, day: u8) -> Self {
+        Self { year, month, day }
+    }
 }
 
 impl fmt::Display for Date {

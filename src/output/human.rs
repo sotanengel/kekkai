@@ -36,9 +36,11 @@ pub fn validate(report: &Report, options: Options) -> Rendered {
         None => format!("宣言: {file}\n\n"),
     };
     match &report.outcome {
-        Outcome::Checked { findings, rules } => {
-            checked(&header, &file, findings, rules, report, options)
-        }
+        Outcome::Checked {
+            findings,
+            waived,
+            rules,
+        } => checked(&header, &file, findings, waived, rules, report, options),
         Outcome::Invalid(err) => {
             let paint_err = |text: &str| paint(text, RED, options.color.stderr);
             Rendered {
@@ -66,6 +68,7 @@ fn checked(
     header: &str,
     file: &str,
     findings: &[Finding],
+    waived: &[Finding],
     rules: &[RuleId],
     report: &Report,
     options: Options,
@@ -89,6 +92,20 @@ fn checked(
     }
     if warnings > 0 && !quiet {
         text.push_str(&section(findings, Severity::Warning, file, color));
+    }
+    if !waived.is_empty() && !quiet {
+        text.push_str("waiver適用中:\n");
+        for finding in waived {
+            let diagnostic = &finding.diagnostic;
+            let _ = write!(
+                text,
+                "  [{}] {}\n    場所: {}\n    理由: {}\n\n",
+                diagnostic.rule,
+                diagnostic.rule.title(),
+                named_place(&finding.place, file),
+                diagnostic.message
+            );
+        }
     }
     if options.verbosity == Verbosity::Verbose {
         text.push_str(&rule_list(findings, rules, color));
@@ -487,10 +504,17 @@ mod tests {
         assert!(err.contains("場所: limits (harness.yaml)"), "{err}");
         assert!(err.contains("理由: "), "{err}");
         assert!(err.contains("修正: "), "{err}");
-        assert!(err.contains("エラー 2、警告 0"), "{err}");
+        assert!(err.contains("エラー 8、警告 4"), "{err}");
+        assert!(err.contains("[HARNESS-E005]"), "{err}");
+        assert!(err.contains("[HARNESS-E006]"), "{err}");
+        assert!(err.contains("[HARNESS-W008]"), "{err}");
+        let e006 = err.find("[HARNESS-E006]").unwrap();
         let e011 = err.find("[HARNESS-E011]").unwrap();
         let e008 = err.find("[HARNESS-E008]").unwrap();
-        assert!(e011 < e008, "findings must keep manifest order: {err}");
+        assert!(
+            e006 < e011 && e011 < e008,
+            "findings must keep manifest order: {err}"
+        );
     }
 
     #[test]
@@ -647,6 +671,7 @@ mod tests {
                     ),
                     related,
                 }],
+                waived: Vec::new(),
                 rules: &[RuleId::MissingLimit],
             },
         }

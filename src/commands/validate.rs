@@ -42,8 +42,10 @@ pub struct Finding {
 pub enum Outcome {
     /// The schema accepted the manifest and the rules ran.
     Checked {
-        /// Findings in manifest order.
+        /// Findings in manifest order (active + waiver errors).
         findings: Vec<Finding>,
+        /// Findings suppressed by a valid waiver (still shown).
+        waived: Vec<Finding>,
         /// Every rule that ran, whether or not it found anything.
         rules: &'static [RuleId],
     },
@@ -83,6 +85,7 @@ impl Report {
                 .iter()
                 .filter(|finding| finding.diagnostic.severity == severity)
                 .count(),
+            // Waived findings do not count toward the exit code.
             Outcome::Invalid(_) | Outcome::Unloadable(_) => 0,
         }
     }
@@ -104,17 +107,27 @@ impl Report {
 pub fn validate_bytes(file: PathBuf, bytes: &[u8]) -> Report {
     let outcome = match manifest::parse_manifest_bytes(bytes) {
         Ok(parsed) => {
-            let mut findings: Vec<Finding> = rules::check(&parsed.manifest)
+            let checked = rules::check(&parsed.manifest);
+            let mut findings: Vec<Finding> = checked
+                .findings
                 .into_iter()
                 .map(|diagnostic| finding(&parsed, diagnostic))
+                .collect();
+            let mut waived: Vec<Finding> = checked
+                .waived
+                .into_iter()
+                .map(|w| finding(&parsed, w.diagnostic))
                 .collect();
             // Manifest order; findings about absent sections go last. The
             // sort is stable, so execution order breaks ties.
             findings
                 .sort_by_key(|finding| (finding.place.location.is_none(), finding.place.location));
+            waived
+                .sort_by_key(|finding| (finding.place.location.is_none(), finding.place.location));
             Outcome::Checked {
                 findings,
-                rules: rules::IMPLEMENTED,
+                waived,
+                rules: checked.rules,
             }
         }
         Err(err) => Outcome::Invalid(err),
@@ -181,7 +194,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{Outcome, Place, finding, validate_bytes};
-    use crate::diagnostic::{Diagnostic, RuleId};
+    use crate::diagnostic::{Diagnostic, RuleId, Severity};
     use crate::exit_code::Exit;
     use crate::manifest::error::{Location, SchemaErrorKind};
     use crate::manifest::hash::ManifestHash;
@@ -202,12 +215,24 @@ mod tests {
             let report = validate_bytes(file(), text.as_bytes());
             assert_eq!(report.exit(), Exit::Success);
             assert_eq!(report.errors(), 0);
-            let Outcome::Checked { findings, rules } = &report.outcome else {
+            let Outcome::Checked {
+                findings,
+                waived,
+                rules,
+            } = &report.outcome
+            else {
                 panic!("{:?}", report.outcome);
             };
-            assert!(findings.is_empty(), "{findings:?}");
+            assert!(
+                findings
+                    .iter()
+                    .all(|f| f.diagnostic.severity == Severity::Warning),
+                "{findings:?}"
+            );
+            assert!(waived.is_empty(), "{waived:?}");
             assert!(rules.contains(&RuleId::MissingLimit), "{rules:?}");
             assert!(rules.contains(&RuleId::ShellCommand), "{rules:?}");
+            assert!(rules.contains(&RuleId::BoundaryNotConfigured), "{rules:?}");
         }
     }
 
@@ -215,27 +240,29 @@ mod tests {
     fn broken_example_fails_with_located_findings() {
         let report = validate_bytes(file(), BROKEN.as_bytes());
         assert_eq!(report.exit(), Exit::Failure);
-        assert_eq!(report.errors(), 2);
-        assert_eq!(report.warnings(), 0);
+        assert!(report.errors() >= 2, "errors={}", report.errors());
         let Outcome::Checked { findings, .. } = &report.outcome else {
             panic!("{:?}", report.outcome);
         };
-        let located: Vec<(RuleId, Option<Location>)> = findings
+        let rules: Vec<RuleId> = findings.iter().map(|f| f.diagnostic.rule).collect();
+        assert!(
+            rules.contains(&RuleId::ShellCommand),
+            "missing ShellCommand in {rules:?}"
+        );
+        assert!(
+            rules.contains(&RuleId::MissingLimit),
+            "missing MissingLimit in {rules:?}"
+        );
+        let shell = findings
             .iter()
-            .map(|f| (f.diagnostic.rule, f.place.location))
-            .collect();
+            .find(|f| f.diagnostic.rule == RuleId::ShellCommand)
+            .unwrap();
         assert_eq!(
-            located,
-            [
-                (
-                    RuleId::ShellCommand,
-                    Some(Location {
-                        line: 25,
-                        column: 5
-                    })
-                ),
-                (RuleId::MissingLimit, None),
-            ]
+            shell.place.location,
+            Some(Location {
+                line: 25,
+                column: 5
+            })
         );
     }
 
@@ -308,9 +335,17 @@ mod tests {
         let Outcome::Checked { findings, .. } = &report.outcome else {
             panic!("{:?}", report.outcome);
         };
-        let labels: Vec<&str> = findings.iter().map(|f| f.place.label.as_str()).collect();
-        assert_eq!(labels, ["tools[mail-reader].command", "limits"]);
-        assert_eq!(findings[0].place.path.to_string(), "tools[0].command");
+        let shell = findings
+            .iter()
+            .find(|f| f.diagnostic.rule == RuleId::ShellCommand)
+            .expect("shell finding");
+        assert_eq!(shell.place.label, "tools[mail-reader].command");
+        assert_eq!(shell.place.path.to_string(), "tools[0].command");
+        let limits = findings
+            .iter()
+            .find(|f| f.diagnostic.rule == RuleId::MissingLimit)
+            .expect("limits finding");
+        assert_eq!(limits.place.label, "limits");
     }
 
     #[test]
