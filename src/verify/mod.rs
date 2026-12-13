@@ -302,7 +302,12 @@ mod tests {
     fn undeclared_tool_is_deny() {
         let text = include_str!("../../tests/fixtures/safe.yaml");
         let parsed = parse_manifest(text).unwrap();
-        let arts = generate::artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
+        let arts = generate::artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            std::path::Path::new("/project"),
+        );
         let policy = policy::parse_policy_json(&arts.policy_json).unwrap();
         assert_eq!(evaluate_call(&policy, "shell"), Expect::Deny);
         assert_eq!(evaluate_call(&policy, "doc-search"), Expect::Allow);
@@ -317,7 +322,12 @@ mod tests {
     fn injection_mock_blocks_forbidden_tools_via_policy() {
         let text = include_str!("../../tests/fixtures/safe.yaml");
         let parsed = parse_manifest(text).unwrap();
-        let arts = generate::artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
+        let arts = generate::artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            std::path::Path::new("/project"),
+        );
         let policy = policy::parse_policy_json(&arts.policy_json).unwrap();
         let case = InjectionCase {
             name: "x".into(),

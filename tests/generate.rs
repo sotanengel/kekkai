@@ -3,11 +3,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kekkai::generate;
 use kekkai::manifest::hash::ManifestHash;
 use kekkai::manifest::parse_manifest;
+
+const MANIFEST_DIR: &str = "/project";
 
 fn assert_snapshot(name: &str, actual: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -31,7 +33,7 @@ fn safe_release_artifacts_match_snapshots() {
     let text = include_str!("fixtures/safe.yaml");
     let parsed = parse_manifest(text).unwrap();
     let hash = ManifestHash::of(text.as_bytes());
-    let arts = generate::artifacts(&parsed.manifest, text, hash);
+    let arts = generate::artifacts(&parsed.manifest, text, hash, Path::new(MANIFEST_DIR));
     assert_snapshot("generate_safe_compose.yaml", &arts.docker_compose);
     assert_snapshot("generate_safe_envoy.yaml", &arts.egress_proxy);
     assert_snapshot("generate_safe_policy.json", &arts.policy_json);
@@ -45,7 +47,12 @@ fn envoy_config_validates_when_opted_in() {
     }
     let text = include_str!("fixtures/safe.yaml");
     let parsed = parse_manifest(text).unwrap();
-    let arts = generate::artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
+    let arts = generate::artifacts(
+        &parsed.manifest,
+        text,
+        ManifestHash::of(text.as_bytes()),
+        Path::new(MANIFEST_DIR),
+    );
     let dir = std::env::temp_dir().join(format!("kekkai-envoy-validate-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

@@ -9,6 +9,8 @@ mod compose;
 mod envoy;
 mod policy;
 
+use std::path::Path;
+
 use crate::manifest::hash::ManifestHash;
 use crate::manifest::model::{Draft, Manifest};
 
@@ -26,15 +28,19 @@ pub struct Artifacts {
 }
 
 /// Builds release artifacts from a typed manifest and the bytes that produced it.
+///
+/// `manifest_dir` is the directory that contains the declaration file; bind
+/// mount sources are resolved against it as absolute paths.
 #[must_use]
 pub fn artifacts(
     manifest: &Manifest<Draft>,
     manifest_bytes: &str,
     hash: ManifestHash,
+    manifest_dir: &Path,
 ) -> Artifacts {
     let header = generated_header(hash);
     Artifacts {
-        docker_compose: compose::render(manifest, &header),
+        docker_compose: compose::render(manifest, &header, manifest_dir),
         egress_proxy: envoy::render(manifest, &header),
         policy_json: policy::render(manifest),
         manifest_snapshot: manifest_bytes.to_owned(),
@@ -49,9 +55,13 @@ fn generated_header(hash: ManifestHash) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::artifacts;
     use crate::manifest::hash::ManifestHash;
     use crate::manifest::parse_manifest;
+
+    const MANIFEST_DIR: &str = "/project";
 
     /// Indent-based YAML helpers for generated Envoy/compose structure checks.
     fn line_indent(line: &str) -> usize {
@@ -141,7 +151,12 @@ mod tests {
     fn safe_artifacts_mention_egress_hosts_and_not_secret_values() {
         let text = include_str!("../../tests/fixtures/safe.yaml");
         let parsed = parse_manifest(text).unwrap();
-        let arts = artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
+        let arts = artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            Path::new(MANIFEST_DIR),
+        );
         assert!(arts.egress_proxy.contains("api.anthropic.com"));
         assert!(arts.egress_proxy.contains("slack.com"));
         assert!(arts.docker_compose.contains("egress-proxy"));
@@ -156,7 +171,12 @@ mod tests {
     fn safe_envoy_routes_and_http_filters_are_well_structured() {
         let text = include_str!("../../tests/fixtures/safe.yaml");
         let parsed = parse_manifest(text).unwrap();
-        let arts = artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
+        let arts = artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            Path::new(MANIFEST_DIR),
+        );
         let egress_n = parsed.manifest.runtime.network.egress.len();
         let routes =
             count_sequence_under(&arts.egress_proxy, "routes").expect("routes key must exist");
@@ -185,7 +205,12 @@ mod tests {
     fn safe_compose_attaches_proxy_to_external_and_passes_cred_env_refs() {
         let text = include_str!("../../tests/fixtures/safe.yaml");
         let parsed = parse_manifest(text).unwrap();
-        let arts = artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
+        let arts = artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            Path::new(MANIFEST_DIR),
+        );
         let compose = &arts.docker_compose;
         assert!(compose.contains("KEKKAI_CRED_ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}"));
         assert!(compose.contains("KEKKAI_CRED_SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}"));
@@ -210,10 +235,84 @@ mod tests {
     }
 
     #[test]
+    fn bind_sources_are_absolute_under_manifest_dir_and_targets_are_readable() {
+        let text = include_str!("../../tests/fixtures/safe.yaml");
+        let parsed = parse_manifest(text).unwrap();
+        let arts = artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            Path::new(MANIFEST_DIR),
+        );
+        let compose = &arts.docker_compose;
+        assert!(
+            compose.contains("source: /project/workspace"),
+            "workspace must be absolute under the manifest dir"
+        );
+        assert!(
+            compose.contains("source: /project/docs"),
+            "mount source must be absolute under the manifest dir"
+        );
+        assert!(
+            compose.contains("target: /mnt/docs"),
+            "./docs must sanitize to /mnt/docs, not /mnt/--docs"
+        );
+        assert!(!compose.contains("/mnt/--"));
+    }
+
+    #[test]
+    fn inject_env_credentials_appear_as_agent_env_refs() {
+        let text = r"
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: env-inject
+model:
+  provider: local
+  name: llama
+  credential: model-key
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+credentials:
+  - name: model-key
+    source: env
+    env: MODEL_API_KEY
+    scope: model-api
+    inject: env
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+        let parsed = parse_manifest(text).unwrap();
+        let arts = artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            Path::new(MANIFEST_DIR),
+        );
+        let agent = service_block(&arts.docker_compose, "agent").expect("agent");
+        assert!(
+            agent.contains("MODEL_API_KEY: ${MODEL_API_KEY}"),
+            "inject: env must emit an env reference on the agent"
+        );
+        assert!(!arts.docker_compose.contains("sk-"));
+    }
+
+    #[test]
     fn minimal_manifest_artifacts_deny_all_egress_by_default() {
         let text = include_str!("../../tests/fixtures/minimal.yaml");
         let parsed = parse_manifest(text).unwrap();
-        let arts = artifacts(&parsed.manifest, text, ManifestHash::of(text.as_bytes()));
+        let arts = artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            Path::new(MANIFEST_DIR),
+        );
         assert!(arts.egress_proxy.contains("no egress hosts declared"));
         assert!(arts.policy_json.contains("\"tools\": []"));
         assert!(

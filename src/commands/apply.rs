@@ -253,7 +253,12 @@ fn write_release(loaded: Loaded) -> Report {
             },
         };
     }
-    let arts = generate::artifacts(&loaded.parsed.manifest, &loaded.text, loaded.hash);
+    let arts = generate::artifacts(
+        &loaded.parsed.manifest,
+        &loaded.text,
+        loaded.hash,
+        &loaded.manifest_dir,
+    );
     for (name, contents) in [
         ("docker-compose.yaml", arts.docker_compose.as_str()),
         ("egress-proxy.yaml", arts.egress_proxy.as_str()),
