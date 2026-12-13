@@ -224,7 +224,10 @@ mod tests {
         assert_eq!(doc["status"], "pass");
         assert_eq!(doc["checks"], json!([]));
         assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 0}));
-        assert_eq!(doc["rules"], json!(["HARNESS-E008", "HARNESS-E011"]));
+        assert_eq!(
+            doc["rules"],
+            json!(["HARNESS-E008", "HARNESS-E009", "HARNESS-E011"])
+        );
         assert!(doc.get("error").is_none(), "{doc}");
     }
 

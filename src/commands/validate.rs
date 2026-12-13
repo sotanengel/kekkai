@@ -85,16 +85,22 @@ impl Report {
 #[must_use]
 pub fn validate_bytes(file: PathBuf, bytes: &[u8]) -> Report {
     let outcome = match manifest::parse_manifest_bytes(bytes) {
-        Ok(parsed) => Outcome::Checked {
-            findings: rules::check(&parsed.manifest)
+        Ok(parsed) => {
+            let mut findings: Vec<Finding> = rules::check(&parsed.manifest)
                 .into_iter()
                 .map(|diagnostic| Finding {
                     location: parsed.source_map.locate(&diagnostic.path),
                     diagnostic,
                 })
-                .collect(),
-            rules: rules::IMPLEMENTED,
-        },
+                .collect();
+            // Manifest order; findings about absent sections go last. The
+            // sort is stable, so execution order breaks ties.
+            findings.sort_by_key(|finding| (finding.location.is_none(), finding.location));
+            Outcome::Checked {
+                findings,
+                rules: rules::IMPLEMENTED,
+            }
+        }
         Err(err) => Outcome::Invalid(err),
     };
     Report {

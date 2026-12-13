@@ -4,21 +4,29 @@
 //! a stage in the order of [`RULES`]. Every rule runs and every finding is
 //! returned; nothing stops at the first finding.
 //!
-//! This version checks the schema-level parts of `HARNESS-E008` (a required
-//! limit is missing) and `HARNESS-E011` (a command is a string).
+//! Name references (`HARNESS-E009`) are checked first. A rule that follows
+//! a reference looks it up through [`References`] and skips a broken one,
+//! which E009 has already reported; it never treats a skipped link as safe.
+//! Rules that need more than that, such as dropping a finding that only
+//! exists because of a broken reference, are given a later stage.
+//!
+//! This version checks name references (`HARNESS-E009`) and the
+//! schema-level parts of `HARNESS-E008` (a required limit is missing) and
+//! `HARNESS-E011` (a command is a string).
 
 mod limits;
 mod references;
 mod shell;
 
-pub use self::references::References;
+pub use self::references::{BrokenReference, References, Site};
 use crate::diagnostic::{Diagnostic, RuleId};
 use crate::manifest::model::{Draft, Manifest};
 
 /// When a rule runs. Stages run in declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
-    /// Name references.
+    /// Name references (`HARNESS-E009`). Runs before everything else
+    /// because checks on a broken reference produce false findings.
     References,
     /// Pattern lint: checks of the manifest's own shape.
     Lint,
@@ -46,6 +54,11 @@ pub struct Rule {
 /// Every rule [`check`] runs, in execution order.
 pub const RULES: &[Rule] = &[
     Rule {
+        id: RuleId::BrokenReference,
+        stage: Stage::References,
+        check: references::check,
+    },
+    Rule {
         id: RuleId::ShellCommand,
         stage: Stage::Lint,
         check: shell::check,
@@ -58,9 +71,14 @@ pub const RULES: &[Rule] = &[
 ];
 
 /// The rules [`check`] runs, in ID order.
-pub const IMPLEMENTED: &[RuleId] = &[RuleId::MissingLimit, RuleId::ShellCommand];
+pub const IMPLEMENTED: &[RuleId] = &[
+    RuleId::MissingLimit,
+    RuleId::BrokenReference,
+    RuleId::ShellCommand,
+];
 
-/// Runs every rule in execution order and returns all findings.
+/// Runs every rule in execution order and returns all findings in that
+/// order.
 #[must_use]
 pub fn check(manifest: &Manifest<Draft>) -> Vec<Diagnostic> {
     let references = References::resolve(manifest);

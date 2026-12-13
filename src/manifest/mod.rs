@@ -34,10 +34,18 @@ pub struct ParsedManifest {
 /// Returns the first structural schema violation.
 pub fn parse_manifest(text: &str) -> Result<ParsedManifest, SchemaError> {
     let root = yaml::parse(text)?;
-    let manifest = decode::decode(&root)?;
+    let source_map = SourceMap::build(&root);
+    let manifest = decode::decode(&root).map_err(|mut err| {
+        // Some checks, such as unique names, run on decoded values that
+        // carry no position; the field's path still finds it.
+        if err.location.is_none() {
+            err.location = source_map.locate(&err.path);
+        }
+        err
+    })?;
     Ok(ParsedManifest {
         manifest,
-        source_map: SourceMap::build(&root),
+        source_map,
     })
 }
 
