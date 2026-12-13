@@ -42,6 +42,11 @@ pub enum Outcome {
         /// How many error findings blocked apply.
         errors: usize,
     },
+    /// Permission change requires a passing verify for this manifest hash.
+    VerifyRequired {
+        /// Suites that are still missing.
+        missing: Vec<&'static str>,
+    },
     /// Schema invalid.
     Invalid(SchemaError),
     /// Manifest unreadable.
@@ -74,7 +79,7 @@ impl Report {
     pub fn exit(&self) -> Exit {
         match &self.outcome {
             Outcome::Applied { .. } => Exit::Success,
-            Outcome::CheckFailed { .. } => Exit::Failure,
+            Outcome::CheckFailed { .. } | Outcome::VerifyRequired { .. } => Exit::Failure,
             Outcome::Invalid(_)
             | Outcome::Unloadable(_)
             | Outcome::BadState(_)
@@ -99,7 +104,42 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
             outcome: Outcome::CheckFailed { errors },
         };
     }
+    if let Some(missing) = missing_verify_suites(&loaded) {
+        return Report {
+            file: Some(loaded.shown),
+            hash: Some(loaded.hash),
+            outcome: Outcome::VerifyRequired { missing },
+        };
+    }
     write_release(loaded)
+}
+
+fn missing_verify_suites(loaded: &Loaded) -> Option<Vec<&'static str>> {
+    let prev_caps = loaded
+        .previous
+        .as_ref()
+        .map(State::current_capabilities)
+        .unwrap_or_default();
+    let diff = crate::capability::CapabilityDiff::between(&prev_caps, &loaded.declared);
+    let eval_required = loaded
+        .parsed
+        .manifest
+        .verification
+        .eval
+        .as_ref()
+        .is_some_and(|e| e.required_on_permission_increase);
+    let required = crate::verify::required_suites(&diff, eval_required);
+    if required.is_empty() {
+        return None;
+    }
+    let Some(result) = crate::verify::load_log(&loaded.manifest_dir, loaded.hash) else {
+        return Some(required.labels());
+    };
+    if crate::verify::covers(&result, &required) {
+        None
+    } else {
+        Some(required.labels())
+    }
 }
 
 struct Loaded {
@@ -305,6 +345,16 @@ mod tests {
     #[test]
     fn apply_after_init_writes_release_and_state() {
         let dir = temp_init();
+        let verify = crate::commands::verify::run(
+            &crate::commands::verify::Options {
+                file: Some(dir.join(names::MANIFEST_FILE)),
+                suite: crate::verify::Suite::All,
+                skip_eval: false,
+                against_plan: None,
+            },
+            &Ok(dir.clone()),
+        );
+        assert_eq!(verify.exit(), Exit::Success, "{:?}", verify.outcome);
         let report = run(
             &Options {
                 file: Some(dir.join(names::MANIFEST_FILE)),

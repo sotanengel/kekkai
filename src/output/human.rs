@@ -52,6 +52,15 @@ pub fn apply(report: &crate::commands::apply::Report, options: Options) -> Rende
             ),
             ..Rendered::default()
         },
+        Outcome::VerifyRequired { missing } => Rendered {
+            stderr: format!(
+                "{}: 権限変更のため、先に {} verify（{}）を通してください。\n",
+                paint("apply失敗", RED, options.color.stderr),
+                names::COMMAND,
+                missing.join(", ")
+            ),
+            ..Rendered::default()
+        },
         Outcome::Invalid(err) => Rendered {
             stderr: format!(
                 "{}: スキーマ違反のため適用できません。\n{}\n",
@@ -243,6 +252,14 @@ pub fn verify(report: &crate::commands::verify::Report, options: Options) -> Ren
                 "{}: {err}\n  修正: {}\n",
                 paint(names::COMMAND, RED, options.color.stderr),
                 err.fix()
+            ),
+            ..Rendered::default()
+        },
+        Outcome::BadPlan { path, message } => Rendered {
+            stderr: format!(
+                "{}: --against-plan {} を使えません（{message}）。\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                path.display()
             ),
             ..Rendered::default()
         },

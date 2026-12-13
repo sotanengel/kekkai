@@ -30,12 +30,12 @@ fn init_then_verify_passes_and_writes_log() {
     let dir = temp_dir();
     kekkai().args(["init"]).current_dir(&dir).assert().success();
     kekkai()
-        .args(["apply", "--auto-approve"])
+        .args(["verify"])
         .current_dir(&dir)
         .assert()
         .success();
     kekkai()
-        .args(["verify"])
+        .args(["apply", "--auto-approve"])
         .current_dir(&dir)
         .assert()
         .success();
@@ -52,11 +52,6 @@ fn init_then_verify_passes_and_writes_log() {
 fn policy_mismatch_fails_verify() {
     let dir = temp_dir();
     kekkai().args(["init"]).current_dir(&dir).assert().success();
-    kekkai()
-        .args(["apply", "--auto-approve"])
-        .current_dir(&dir)
-        .assert()
-        .success();
     fs::write(
         dir.join("tests/policy/bad.yaml"),
         r#"
