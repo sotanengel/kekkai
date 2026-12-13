@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::names;
+
 /// Looks for the manifest in `start` and then in each parent directory, and
 /// returns the first one found.
 ///
@@ -9,8 +11,19 @@ use std::path::{Path, PathBuf};
 /// in keeps the search free of file system access.
 #[must_use]
 pub fn find_manifest(start: &Path, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    let _ = (start, is_file);
-    None
+    start
+        .ancestors()
+        .map(|dir| dir.join(names::MANIFEST_FILE))
+        .find(|candidate| is_file(candidate))
+}
+
+/// How to show a manifest found by [`find_manifest`] from `start`: relative
+/// to `start` (`harness.yaml`, `../harness.yaml`), so that `file:line:col`
+/// in messages opens from where the command ran.
+#[must_use]
+pub fn relative_to(start: &Path, found: &Path) -> PathBuf {
+    let _ = start;
+    found.to_path_buf()
 }
 
 #[cfg(test)]
@@ -18,7 +31,7 @@ mod tests {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
 
-    use super::find_manifest;
+    use super::{find_manifest, relative_to};
 
     fn files(paths: &[&str]) -> impl Fn(&Path) -> bool {
         let set: HashSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
@@ -56,6 +69,28 @@ mod tests {
             files(&["/work/other/harness.yaml"]),
         );
         assert_eq!(found, None);
+    }
+
+    #[test]
+    fn found_manifests_are_shown_relative_to_the_start() {
+        let start = Path::new("/work/agent/src/deep");
+        for (found, shown) in [
+            ("/work/agent/src/deep/harness.yaml", "harness.yaml"),
+            ("/work/agent/harness.yaml", "../../harness.yaml"),
+            ("/harness.yaml", "../../../../harness.yaml"),
+        ] {
+            assert_eq!(
+                relative_to(start, Path::new(found)),
+                PathBuf::from(shown),
+                "{found}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_manifest_outside_the_start_path_is_shown_as_is() {
+        let found = Path::new("/elsewhere/harness.yaml");
+        assert_eq!(relative_to(Path::new("/work"), found), found);
     }
 
     #[test]
