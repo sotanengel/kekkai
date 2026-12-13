@@ -8,3 +8,4 @@ pub mod plan;
 pub mod rollback;
 pub mod status;
 pub mod validate;
+pub mod verify;
