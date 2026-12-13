@@ -21,6 +21,7 @@ use super::values::{ByteSize, Cpus, Date, Duration, Host, Image, Invalid, Name, 
 use super::yaml::{Entry, Node, Resolved, Value};
 use crate::diagnostic::RuleId;
 use crate::names;
+use crate::suggest::closest;
 
 const DEFAULT_CPU_MILLIS: u64 = 1000;
 const DEFAULT_MEMORY_BYTES: u64 = 2 << 30;
@@ -313,39 +314,6 @@ fn unknown_field(path: &FieldPath, entry: &Entry, allowed: &[&str]) -> SchemaErr
         fix,
     )
 }
-
-/// The candidate closest to `word`, if it is close enough to be a typo.
-fn closest<'c>(word: &str, candidates: &[&'c str]) -> Option<&'c str> {
-    let word_lower = word.to_lowercase();
-    candidates
-        .iter()
-        .map(|candidate| {
-            (
-                edit_distance(&word_lower, &candidate.to_lowercase()),
-                *candidate,
-            )
-        })
-        .filter(|(distance, candidate)| {
-            *distance <= 2 || *distance <= candidate.chars().count() / 3
-        })
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, candidate)| candidate)
-}
-
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut previous: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut current = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let substitution = previous[j] + usize::from(ca != *cb);
-            current.push(substitution.min(previous[j + 1] + 1).min(current[j] + 1));
-        }
-        previous = current;
-    }
-    previous[b.len()]
-}
-
 /// How a node looks in an error message.
 fn describe(node: &Node) -> String {
     match &node.value {

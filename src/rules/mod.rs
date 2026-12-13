@@ -1,116 +1,64 @@
 //! Rules that run on a [`Manifest<Draft>`] and produce diagnostics.
 //!
-//! All rules run and all findings are returned; nothing stops at the first
-//! finding. This version checks the schema-level parts of `HARNESS-E008`
-//! (a required limit is missing) and `HARNESS-E011` (a command is a string).
+//! Rules run in [`Stage`] order (design document section 6.3), and within
+//! a stage in the order of [`RULES`]. Every rule runs and every finding is
+//! returned; nothing stops at the first finding.
+//!
+//! This version checks the schema-level parts of `HARNESS-E008` (a required
+//! limit is missing) and `HARNESS-E011` (a command is a string).
+
+mod limits;
+mod shell;
 
 use crate::diagnostic::{Diagnostic, RuleId};
-use crate::manifest::interpolation::{Piece, Text};
-use crate::manifest::model::{CommandSpec, Draft, Manifest, ToolSource};
-use crate::manifest::path::FieldPath;
+use crate::manifest::model::{Draft, Manifest};
 
-/// Characters that make a command string depend on shell parsing, so that
-/// splitting it on whitespace would change its meaning.
-const SHELL_SYNTAX: &[char] = &[
-    '|', '&', ';', '<', '>', '(', ')', '$', '`', '\\', '"', '\'', '*', '?', '[', ']', '#', '~',
-    '=', '%', '{', '}', '!', '\n',
+/// When a rule runs. Stages run in declaration order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// Pattern lint: checks of the manifest's own shape.
+    Lint,
+}
+
+/// What every rule reads.
+#[derive(Debug, Clone, Copy)]
+pub struct Input<'a> {
+    /// The manifest under check.
+    pub manifest: &'a Manifest<Draft>,
+}
+
+/// One rule: its ID, its stage, and the check itself.
+#[derive(Debug, Clone, Copy)]
+pub struct Rule {
+    /// The rule.
+    pub id: RuleId,
+    /// When it runs.
+    pub stage: Stage,
+    check: fn(Input<'_>) -> Vec<Diagnostic>,
+}
+
+/// Every rule [`check`] runs, in execution order.
+pub const RULES: &[Rule] = &[
+    Rule {
+        id: RuleId::ShellCommand,
+        stage: Stage::Lint,
+        check: shell::check,
+    },
+    Rule {
+        id: RuleId::MissingLimit,
+        stage: Stage::Lint,
+        check: limits::check,
+    },
 ];
 
 /// The rules [`check`] runs, in ID order.
 pub const IMPLEMENTED: &[RuleId] = &[RuleId::MissingLimit, RuleId::ShellCommand];
 
-/// Runs every implemented rule and returns the findings in manifest order.
+/// Runs every rule in execution order and returns all findings.
 #[must_use]
 pub fn check(manifest: &Manifest<Draft>) -> Vec<Diagnostic> {
-    let mut findings = shell_commands(manifest);
-    findings.extend(missing_limits(manifest));
-    findings
-}
-
-/// `HARNESS-E011`: a tool command written as one string.
-fn shell_commands(manifest: &Manifest<Draft>) -> Vec<Diagnostic> {
-    manifest
-        .tools
-        .iter()
-        .enumerate()
-        .filter_map(|(index, tool)| {
-            let (ToolSource::Mcp { command } | ToolSource::Local { command }) = &tool.source
-            else {
-                return None;
-            };
-            let CommandSpec::Shell(text) = command else {
-                return None;
-            };
-            let path = FieldPath::root().field("tools").index(index).field("command");
-            let message = format!(
-                "tool {} の command が文字列 \"{text}\" です。文字列のコマンドはシェル経由で解釈され、引数の注入やコマンドの連結を許します。",
-                tool.name
-            );
-            Some(Diagnostic::new(
-                RuleId::ShellCommand,
-                path,
-                message,
-                argv_fix(text),
-            ))
-        })
-        .collect()
-}
-
-fn argv_fix(text: &Text) -> String {
-    let has_shell_syntax = text.pieces().iter().any(|piece| match piece {
-        Piece::Literal(literal) => literal.contains(SHELL_SYNTAX),
-        Piece::Env(_) => false,
-    });
-    if has_shell_syntax {
-        return format!(
-            "\"{text}\" はシェルの構文を含むため自動では分割できません。シェルを使わずに済むよう、command: [\"プログラム\", \"引数1\", \"引数2\"] の形で1要素ずつ書き直してください。パイプやリダイレクトが必要なら、それを行うプログラムを用意してください。"
-        );
-    }
-    let words: Vec<String> = text
-        .as_str()
-        .split_whitespace()
-        .map(|word| format!("\"{word}\""))
-        .collect();
-    format!(
-        "command: [{}] のように、プログラムと引数を配列で書いてください。",
-        words.join(", ")
-    )
-}
-
-/// `HARNESS-E008` as far as the schema can tell: a required limit is missing.
-fn missing_limits(manifest: &Manifest<Draft>) -> Vec<Diagnostic> {
-    let timeout = manifest.runtime.resources.timeout;
-    let limits_path = FieldPath::root().field("limits");
-    let Some(limits) = &manifest.limits else {
-        return vec![Diagnostic::new(
-            RuleId::MissingLimit,
-            limits_path,
-            "limits がありません。コストと時間の上限がないと、暴走したエージェントを止められません。",
-            format!(
-                "次を追加してください:\nlimits:\n  cost:\n    per_task_usd: 2.00\n  time:\n    per_task: {timeout}"
-            ),
-        )];
-    };
-    let mut findings = Vec::new();
-    if limits.cost.per_task_usd.is_none() {
-        findings.push(Diagnostic::new(
-            RuleId::MissingLimit,
-            limits_path.field("cost").field("per_task_usd"),
-            "limits.cost.per_task_usd がありません。1タスクあたりのコスト上限は必須です。",
-            "limits.cost に per_task_usd: 2.00 のように1タスクあたりの上限（米ドル）を追加してください。",
-        ));
-    }
-    if limits.time.per_task.is_none() {
-        findings.push(Diagnostic::new(
-            RuleId::MissingLimit,
-            limits_path.field("time").field("per_task"),
-            "limits.time.per_task がありません。1タスクあたりの時間上限は必須です。",
-            format!(
-                "limits.time に per_task: {timeout} のように1タスクあたりの上限時間を追加してください。"
-            ),
-        ));
-    }
-    findings
+    let input = Input { manifest };
+    RULES.iter().flat_map(|rule| (rule.check)(input)).collect()
 }
 
 #[cfg(test)]
@@ -120,9 +68,9 @@ mod tests {
     use crate::manifest::parse_manifest;
     use crate::manifest::path::FieldPath;
 
-    const SAFE: &str = include_str!("../tests/fixtures/safe.yaml");
-    const BROKEN: &str = include_str!("../tests/fixtures/broken.yaml");
-    const MINIMAL: &str = include_str!("../tests/fixtures/minimal.yaml");
+    const SAFE: &str = include_str!("../../tests/fixtures/safe.yaml");
+    const BROKEN: &str = include_str!("../../tests/fixtures/broken.yaml");
+    const MINIMAL: &str = include_str!("../../tests/fixtures/minimal.yaml");
 
     fn findings(text: &str) -> Vec<(RuleId, String)> {
         let parsed = parse_manifest(text).unwrap();
