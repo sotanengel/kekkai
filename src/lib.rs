@@ -7,6 +7,8 @@
 
 pub mod app;
 pub mod cli;
+pub mod diagnostic;
 pub mod exit_code;
 pub mod manifest;
 pub mod names;
+pub mod rules;

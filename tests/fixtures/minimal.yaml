@@ -1,0 +1,17 @@
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: minimal-agent
+model:
+  provider: local
+  name: llama-3
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
