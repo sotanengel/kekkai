@@ -215,11 +215,11 @@ fn a_file_that_is_not_utf8_is_rejected() {
 #[test]
 fn the_manifest_is_found_in_a_parent_directory() {
     let dir = TempDir::new();
-    let manifest = dir.write("harness.yaml", MINIMAL);
+    dir.write("harness.yaml", MINIMAL);
     let nested = dir.dir("src/deep");
     let assert = kekkai_in(&nested).arg("validate").assert().success();
     let stdout = stdout_of(&assert);
-    assert!(stdout.contains(&manifest.display().to_string()), "{stdout}");
+    assert!(stdout.contains(" ../../harness.yaml"), "{stdout}");
 }
 
 #[test]
