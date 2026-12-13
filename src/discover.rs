@@ -1,6 +1,6 @@
 //! Finding the manifest when `--file` is not given.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::names;
 
@@ -22,8 +22,15 @@ pub fn find_manifest(start: &Path, is_file: impl Fn(&Path) -> bool) -> Option<Pa
 /// in messages opens from where the command ran.
 #[must_use]
 pub fn relative_to(start: &Path, found: &Path) -> PathBuf {
-    let _ = start;
-    found.to_path_buf()
+    let (Some(dir), Some(name)) = (found.parent(), found.file_name()) else {
+        return found.to_path_buf();
+    };
+    let Ok(below) = start.strip_prefix(dir) else {
+        return found.to_path_buf();
+    };
+    let mut shown: PathBuf = below.components().map(|_| Component::ParentDir).collect();
+    shown.push(name);
+    shown
 }
 
 #[cfg(test)]

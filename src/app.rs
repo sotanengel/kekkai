@@ -6,9 +6,12 @@ use std::path::PathBuf;
 
 use clap::Parser as _;
 
-use crate::cli::{self, Cli, Command};
+use crate::cli::{self, Cli, Command, Format};
+use crate::color;
+use crate::commands::validate;
 use crate::exit_code::Exit;
 use crate::names;
+use crate::output::{Color, Options, Rendered, Verbosity, human, json};
 
 /// What a run needs from the process environment, passed in so that tests
 /// never change the real working directory or environment variables.
@@ -32,15 +35,66 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let _ = context;
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(err) => return report_parse_outcome(&err, stdout, stderr),
     };
 
-    match cli.command {
-        Command::Version => write_stdout(&cli::version_line(), stdout, stderr),
+    let no_color_env = context.no_color_env.as_deref();
+    let options = Options {
+        verbosity: cli.global.verbosity(),
+        color: Color {
+            stdout: color::use_color(
+                cli.global.no_color,
+                no_color_env,
+                context.stdout_is_terminal,
+            ),
+            stderr: color::use_color(
+                cli.global.no_color,
+                no_color_env,
+                context.stderr_is_terminal,
+            ),
+        },
+    };
+
+    let (rendered, exit) = match cli.command {
+        Command::Validate => {
+            let report = validate::run(cli.global.file.as_deref(), &context.cwd);
+            let rendered = match cli.global.format {
+                Format::Human => human::validate(&report, options),
+                Format::Json => json::validate(&report, options),
+            };
+            (rendered, report.exit())
+        }
+        Command::Version => {
+            let rendered = match cli.global.format {
+                Format::Human if options.verbosity == Verbosity::Quiet => Rendered::default(),
+                Format::Human => Rendered {
+                    stdout: cli::version_line(),
+                    stderr: String::new(),
+                },
+                Format::Json => json::version(options),
+            };
+            (rendered, Exit::Success)
+        }
+    };
+    emit(&rendered, exit, stdout, stderr)
+}
+
+/// Writes rendered output and returns the exit code.
+///
+/// A failed stdout write turns success into failure but never hides an
+/// existing failure, whose code says more.
+fn emit(rendered: &Rendered, exit: Exit, stdout: &mut dyn Write, stderr: &mut dyn Write) -> Exit {
+    if !rendered.stderr.is_empty() {
+        // The exit code still reports the outcome if stderr is unwritable.
+        let _ = write_all(stderr, &rendered.stderr);
     }
+    if rendered.stdout.is_empty() {
+        return exit;
+    }
+    let written = write_stdout(&rendered.stdout, stdout, stderr);
+    if exit == Exit::Success { written } else { exit }
 }
 
 /// Prints what clap produced instead of a parsed command line.

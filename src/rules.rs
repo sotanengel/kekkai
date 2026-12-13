@@ -16,6 +16,9 @@ const SHELL_SYNTAX: &[char] = &[
     '=', '%', '{', '}', '!', '\n',
 ];
 
+/// The rules [`check`] runs, in ID order.
+pub const IMPLEMENTED: &[RuleId] = &[RuleId::MissingLimit, RuleId::ShellCommand];
+
 /// Runs every implemented rule and returns the findings in manifest order.
 #[must_use]
 pub fn check(manifest: &Manifest<Draft>) -> Vec<Diagnostic> {

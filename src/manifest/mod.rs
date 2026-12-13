@@ -9,9 +9,11 @@ pub mod source_map;
 pub mod values;
 pub mod yaml;
 
-use self::error::SchemaError;
+use self::error::{Location, SchemaError, SchemaErrorKind};
 use self::model::{Draft, Manifest};
+use self::path::FieldPath;
 use self::source_map::SourceMap;
+use crate::names;
 
 /// The largest manifest read, in bytes (1 MiB).
 pub const MAX_MANIFEST_BYTES: usize = 1 << 20;
@@ -46,7 +48,35 @@ pub fn parse_manifest(text: &str) -> Result<ParsedManifest, SchemaError> {
 ///
 /// Returns the first structural problem, including size and encoding.
 pub fn parse_manifest_bytes(bytes: &[u8]) -> Result<ParsedManifest, SchemaError> {
-    parse_manifest(&String::from_utf8_lossy(bytes))
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(SchemaError::new(
+            SchemaErrorKind::TooLarge,
+            FieldPath::root(),
+            None,
+            format!(
+                "宣言ファイルが大きすぎます。{} が読むのは 1 MiB（{MAX_MANIFEST_BYTES} バイト）までです。",
+                names::COMMAND
+            ),
+            "宣言ファイルを 1 MiB 以下にしてください。手書きの宣言がこの大きさになることは想定していません。",
+        ));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|err| {
+        let valid = String::from_utf8_lossy(bytes.get(..err.valid_up_to()).unwrap_or_default());
+        let line = valid.matches('\n').count() + 1;
+        let column = valid
+            .rsplit('\n')
+            .next()
+            .map_or(0, |last| last.chars().count())
+            + 1;
+        SchemaError::new(
+            SchemaErrorKind::NotUtf8,
+            FieldPath::root(),
+            Some(Location { line, column }),
+            format!("宣言ファイルが UTF-8 ではありません（{line}行{column}列に不正なバイト）。"),
+            "宣言ファイルを UTF-8 で保存し直してください。",
+        )
+    })?;
+    parse_manifest(text)
 }
 
 #[cfg(test)]

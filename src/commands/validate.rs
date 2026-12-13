@@ -10,6 +10,7 @@ use crate::diagnostic::{Diagnostic, RuleId, Severity};
 use crate::exit_code::Exit;
 use crate::load::{self, LoadError};
 use crate::manifest::error::{Location, SchemaError};
+use crate::{discover, manifest, rules};
 
 /// A rule finding with its position in the manifest, when known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,20 +73,33 @@ impl Report {
     /// manifest is missing, unreadable, or structurally invalid.
     #[must_use]
     pub fn exit(&self) -> Exit {
-        Exit::Success
+        match &self.outcome {
+            Outcome::Checked { .. } if self.errors() > 0 => Exit::Failure,
+            Outcome::Checked { .. } => Exit::Success,
+            Outcome::Invalid(_) | Outcome::Unloadable(_) => Exit::Usage,
+        }
     }
 }
 
 /// Validates manifest bytes already read from `file`.
 #[must_use]
 pub fn validate_bytes(file: PathBuf, bytes: &[u8]) -> Report {
-    let _ = bytes;
+    let outcome = match manifest::parse_manifest_bytes(bytes) {
+        Ok(parsed) => Outcome::Checked {
+            findings: rules::check(&parsed.manifest)
+                .into_iter()
+                .map(|diagnostic| Finding {
+                    location: parsed.source_map.locate(&diagnostic.path),
+                    diagnostic,
+                })
+                .collect(),
+            rules: rules::IMPLEMENTED,
+        },
+        Err(err) => Outcome::Invalid(err),
+    };
     Report {
         file: Some(file),
-        outcome: Outcome::Checked {
-            findings: Vec::new(),
-            rules: &[],
-        },
+        outcome,
     }
 }
 
@@ -96,7 +110,15 @@ pub fn validate_bytes(file: PathBuf, bytes: &[u8]) -> Report {
 #[must_use]
 pub fn run(file: Option<&Path>, cwd: &io::Result<PathBuf>) -> Report {
     match load::locate(file, cwd).and_then(|path| load::read(&path).map(|bytes| (path, bytes))) {
-        Ok((path, bytes)) => validate_bytes(path, &bytes),
+        Ok((path, bytes)) => {
+            // Name the file as the user wrote it, or relative to where the search began.
+            let shown = match (file, cwd) {
+                (Some(file), _) => file.to_path_buf(),
+                (None, Ok(cwd)) => discover::relative_to(cwd, &path),
+                (None, Err(_)) => path,
+            };
+            validate_bytes(shown, &bytes)
+        }
         Err(err) => Report {
             file: file.map(Path::to_path_buf),
             outcome: Outcome::Unloadable(err),

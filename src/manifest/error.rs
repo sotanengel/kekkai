@@ -84,6 +84,36 @@ pub struct SchemaError {
     pub fix: String,
 }
 
+impl SchemaErrorKind {
+    /// A stable identifier for machine-readable output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TooLarge => "too_large",
+            Self::NotUtf8 => "not_utf8",
+            Self::Syntax => "syntax",
+            Self::Empty => "empty",
+            Self::MultipleDocuments => "multiple_documents",
+            Self::AnchorOrAlias => "anchor_or_alias",
+            Self::Tag => "tag",
+            Self::ComplexKey => "complex_key",
+            Self::DuplicateKey => "duplicate_key",
+            Self::TooDeep => "too_deep",
+            Self::UnknownField => "unknown_field",
+            Self::MissingField => "missing_field",
+            Self::ForbiddenField => "forbidden_field",
+            Self::TypeMismatch => "type_mismatch",
+            Self::InvalidEnum => "invalid_enum",
+            Self::InvalidValue => "invalid_value",
+            Self::Interpolation => "interpolation",
+            Self::DuplicateName => "duplicate_name",
+            Self::ApiVersion => "api_version",
+            Self::Kind => "kind",
+            Self::Internal => "internal",
+        }
+    }
+}
+
 impl SchemaError {
     /// Creates an error.
     #[must_use]

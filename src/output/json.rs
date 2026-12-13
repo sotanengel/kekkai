@@ -5,30 +5,167 @@
 //! `"schema_version": 1`; adding fields is compatible, removing or changing
 //! them is not.
 
-use super::{Options, Rendered};
-use crate::commands::validate::Report;
+use std::fmt::Write as _;
+
+use super::{Options, Rendered, Verbosity};
+use crate::commands::validate::{Finding, Outcome, Report};
+use crate::diagnostic::RuleId;
+use crate::manifest::error::Location;
+use crate::manifest::path::FieldPath;
+use crate::names;
 
 /// Version of the JSON documents this module writes.
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// Renders a `validate` report.
+///
+/// `--quiet` suppresses the document only when validation passed.
 #[must_use]
 pub fn validate(report: &Report, options: Options) -> Rendered {
-    let _ = (report, options, SCHEMA_VERSION);
-    Rendered::default()
+    let (status, rules, findings): (&str, &[RuleId], &[Finding]) = match &report.outcome {
+        Outcome::Checked { findings, rules } if report.errors() > 0 => ("fail", rules, findings),
+        Outcome::Checked { findings, rules } => ("pass", rules, findings),
+        Outcome::Invalid(_) => ("invalid", &[], &[]),
+        Outcome::Unloadable(_) => ("error", &[], &[]),
+    };
+    if status == "pass" && options.verbosity == Verbosity::Quiet {
+        return Rendered::default();
+    }
+
+    let mut fields = vec![
+        ("schema_version", SCHEMA_VERSION.to_string()),
+        ("command", string("validate")),
+        (
+            "manifest",
+            report
+                .file
+                .as_ref()
+                .map_or_else(null, |file| string(&file.display().to_string())),
+        ),
+        ("status", string(status)),
+        (
+            "rules",
+            array(rules.iter().map(|rule| string(&rule.to_string()))),
+        ),
+        ("checks", array(findings.iter().map(check))),
+        (
+            "summary",
+            object(&[
+                ("errors", report.errors().to_string()),
+                ("warnings", report.warnings().to_string()),
+            ]),
+        ),
+    ];
+    match &report.outcome {
+        Outcome::Checked { .. } => {}
+        Outcome::Invalid(err) => fields.push((
+            "error",
+            object(&[
+                ("kind", string(err.kind.as_str())),
+                ("path", string(&err.path.to_string())),
+                ("location", location(err.location)),
+                ("message", string(&err.reason)),
+                ("fix", string(&err.fix)),
+            ]),
+        )),
+        Outcome::Unloadable(err) => fields.push((
+            "error",
+            object(&[
+                ("kind", string(err.kind())),
+                ("path", null()),
+                ("location", null()),
+                ("message", string(&err.to_string())),
+                ("fix", string(&err.fix())),
+            ]),
+        )),
+    }
+    document(&object(&fields))
 }
 
 /// Renders `kekkai version`.
 #[must_use]
 pub fn version(options: Options) -> Rendered {
-    let _ = options;
-    Rendered::default()
+    if options.verbosity == Verbosity::Quiet {
+        return Rendered::default();
+    }
+    document(&object(&[
+        ("schema_version", SCHEMA_VERSION.to_string()),
+        ("command", string("version")),
+        ("name", string(names::COMMAND)),
+        ("version", string(env!("CARGO_PKG_VERSION"))),
+    ]))
 }
 
 /// A JSON string literal for `text`.
 #[must_use]
 pub fn string(text: &str) -> String {
-    text.to_owned()
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn check(finding: &Finding) -> String {
+    let diagnostic = &finding.diagnostic;
+    object(&[
+        ("rule", string(&diagnostic.rule.to_string())),
+        ("severity", string(diagnostic.severity.as_str())),
+        ("path", path(&diagnostic.path)),
+        ("location", location(finding.location)),
+        ("message", string(&diagnostic.message)),
+        ("fix", string(&diagnostic.fix)),
+    ])
+}
+
+fn path(path: &FieldPath) -> String {
+    string(&path.to_string())
+}
+
+fn location(location: Option<Location>) -> String {
+    location.map_or_else(null, |location| {
+        object(&[
+            ("line", location.line.to_string()),
+            ("column", location.column.to_string()),
+        ])
+    })
+}
+
+fn null() -> String {
+    "null".to_owned()
+}
+
+/// An object from keys and already-encoded values, in order.
+fn object(fields: &[(&str, String)]) -> String {
+    let members: Vec<String> = fields
+        .iter()
+        .map(|(key, value)| format!("{}:{value}", string(key)))
+        .collect();
+    format!("{{{}}}", members.join(","))
+}
+
+/// An array of already-encoded values.
+fn array(items: impl Iterator<Item = String>) -> String {
+    format!("[{}]", items.collect::<Vec<_>>().join(","))
+}
+
+fn document(json: &str) -> Rendered {
+    Rendered {
+        stdout: format!("{json}\n"),
+        stderr: String::new(),
+    }
 }
 
 #[cfg(test)]

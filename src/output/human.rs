@@ -1,16 +1,185 @@
 //! Human-readable output in the style of the design document (sections 5.6
 //! and 6.2): ID, place, reason, and fix for every problem.
 
-use super::{Options, Rendered};
-use crate::commands::validate::Report;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use super::{Options, Rendered, Verbosity};
+use crate::commands::validate::{Finding, Outcome, Report};
+use crate::diagnostic::{RuleId, Severity};
+use crate::manifest::error::{Location, SchemaError};
+use crate::manifest::path::FieldPath;
+use crate::names;
+
+const RED: &str = "31";
+const GREEN: &str = "32";
+const YELLOW: &str = "33";
+
+/// Where continuation lines of a reason or fix start, under its text.
+const CONTINUATION: &str = "          ";
 
 /// Renders a `validate` report.
 ///
 /// Success goes to stdout as one line; problems go to stderr.
 #[must_use]
 pub fn validate(report: &Report, options: Options) -> Rendered {
-    let _ = (report, options);
-    Rendered::default()
+    let file = report
+        .file
+        .as_deref()
+        .unwrap_or_else(|| Path::new(names::MANIFEST_FILE));
+    let file = file.display().to_string();
+    let mut out = Rendered::default();
+    match &report.outcome {
+        Outcome::Checked { findings, rules } => {
+            checked(&mut out, &file, findings, rules, report, options);
+        }
+        Outcome::Invalid(err) => {
+            let paint_err = |text: &str| paint(text, RED, options.color.stderr);
+            let _ = write!(
+                out.stderr,
+                "宣言: {file}\n\n{}:\n{}\n{}: スキーマ違反のため検査を中断しました。\n",
+                paint_err("スキーマ違反"),
+                schema_error(err, &file),
+                paint_err("validate失敗"),
+            );
+        }
+        Outcome::Unloadable(err) => {
+            let _ = write!(
+                out.stderr,
+                "{}: {err}\n  修正: {}\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+                indent(&err.fix(), "        ")
+            );
+        }
+    }
+    out
+}
+
+fn checked(
+    out: &mut Rendered,
+    file: &str,
+    findings: &[Finding],
+    rules: &[RuleId],
+    report: &Report,
+    options: Options,
+) {
+    let errors = report.errors();
+    let warnings = report.warnings();
+    let quiet = options.verbosity == Verbosity::Quiet;
+    let rule_list = |color: bool| {
+        let mut text = String::from("検査したルール:\n");
+        for rule in rules {
+            let failed = findings.iter().any(|f| f.diagnostic.rule == *rule);
+            let verdict = if failed {
+                paint("不合格", RED, color)
+            } else {
+                paint("合格", GREEN, color)
+            };
+            let _ = writeln!(text, "  [{rule}] {}: {verdict}", rule.title());
+        }
+        text
+    };
+
+    if errors == 0 {
+        if !quiet {
+            let _ = writeln!(
+                out.stdout,
+                "{}: {file}（エラー 0、警告 {warnings}）",
+                paint("validate成功", GREEN, options.color.stdout)
+            );
+            if options.verbosity == Verbosity::Verbose {
+                out.stdout.push_str(&rule_list(options.color.stdout));
+            }
+            if warnings > 0 {
+                let _ = write!(
+                    out.stderr,
+                    "宣言: {file}\n\n{}",
+                    section(findings, Severity::Warning, file, options.color.stderr)
+                );
+            }
+        }
+        return;
+    }
+
+    let color = options.color.stderr;
+    let _ = write!(
+        out.stderr,
+        "宣言: {file}\n\n{}",
+        section(findings, Severity::Error, file, color)
+    );
+    if warnings > 0 && !quiet {
+        out.stderr
+            .push_str(&section(findings, Severity::Warning, file, color));
+    }
+    if options.verbosity == Verbosity::Verbose {
+        out.stderr.push_str(&rule_list(color));
+        out.stderr.push('\n');
+    }
+    let _ = writeln!(
+        out.stderr,
+        "{}: エラー {errors}、警告 {warnings}。",
+        paint("validate失敗", RED, color)
+    );
+}
+
+/// The findings of one severity under a heading, each followed by a blank line.
+fn section(findings: &[Finding], severity: Severity, file: &str, color: bool) -> String {
+    let (heading, code) = match severity {
+        Severity::Error => ("検査エラー", RED),
+        Severity::Warning => ("警告", YELLOW),
+    };
+    let mut text = format!("{heading}:\n");
+    for finding in findings
+        .iter()
+        .filter(|finding| finding.diagnostic.severity == severity)
+    {
+        let diagnostic = &finding.diagnostic;
+        let _ = write!(
+            text,
+            "  {} {}\n    場所: {}\n    理由: {}\n    修正: {}\n\n",
+            paint(&format!("[{}]", diagnostic.rule), code, color),
+            diagnostic.rule.title(),
+            place(&diagnostic.path, file, finding.location),
+            indent(&diagnostic.message, CONTINUATION),
+            indent(&diagnostic.fix, CONTINUATION),
+        );
+    }
+    text
+}
+
+fn schema_error(err: &SchemaError, file: &str) -> String {
+    format!(
+        "    場所: {}\n    理由: {}\n    修正: {}\n",
+        place(&err.path, file, err.location),
+        indent(&err.reason, CONTINUATION),
+        indent(&err.fix, CONTINUATION),
+    )
+}
+
+/// `path (file:line:col)`, or just the file position for the whole document.
+fn place(path: &FieldPath, file: &str, location: Option<Location>) -> String {
+    let position = match location {
+        Some(location) => format!("{file}:{location}"),
+        None => file.to_owned(),
+    };
+    if path.is_root() {
+        position
+    } else {
+        format!("{path} ({position})")
+    }
+}
+
+/// Puts `prefix` before every line but the first.
+fn indent(text: &str, prefix: &str) -> String {
+    text.replace('\n', &format!("\n{prefix}"))
+}
+
+fn paint(text: &str, code: &str, enabled: bool) -> String {
+    if enabled {
+        format!("\u{1b}[{code}m{text}\u{1b}[0m")
+    } else {
+        text.to_owned()
+    }
 }
 
 #[cfg(test)]

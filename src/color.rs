@@ -8,8 +8,8 @@ use std::ffi::OsStr;
 /// `NO_COLOR` is set to a non-empty value (<https://no-color.org/>).
 #[must_use]
 pub fn use_color(no_color_flag: bool, no_color_env: Option<&OsStr>, is_terminal: bool) -> bool {
-    let _ = (no_color_flag, no_color_env, is_terminal);
-    true
+    let opted_out = no_color_flag || no_color_env.is_some_and(|value| !value.is_empty());
+    is_terminal && !opted_out
 }
 
 #[cfg(test)]

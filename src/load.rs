@@ -1,9 +1,11 @@
 //! Locating and reading the manifest file: the file system edge.
 
 use std::fmt;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
+use crate::discover;
 use crate::manifest::MAX_MANIFEST_BYTES;
 use crate::names;
 
@@ -116,10 +118,21 @@ impl std::error::Error for LoadError {
 ///
 /// Fails when no manifest is found or the working directory is unknown.
 pub fn locate(file: Option<&Path>, cwd: &io::Result<PathBuf>) -> Result<PathBuf, LoadError> {
-    let _ = (file, cwd);
-    Err(LoadError::NotFound {
-        searched_from: PathBuf::new(),
-    })
+    match (file, cwd) {
+        (Some(file), Ok(cwd)) => Ok(cwd.join(file)),
+        // Without a known working directory a relative path is left to the
+        // operating system, which resolves it the same way.
+        (Some(file), Err(_)) => Ok(file.to_path_buf()),
+        (None, Ok(cwd)) => {
+            discover::find_manifest(cwd, Path::is_file).ok_or_else(|| LoadError::NotFound {
+                searched_from: cwd.clone(),
+            })
+        }
+        (None, Err(err)) => Err(LoadError::NoWorkingDirectory(io::Error::new(
+            err.kind(),
+            err.to_string(),
+        ))),
+    }
 }
 
 /// Reads at most one byte more than [`MAX_MANIFEST_BYTES`], so that an
@@ -129,6 +142,28 @@ pub fn locate(file: Option<&Path>, cwd: &io::Result<PathBuf>) -> Result<PathBuf,
 ///
 /// Fails when the path is missing, not a regular file, or unreadable.
 pub fn read(path: &Path) -> Result<Vec<u8>, LoadError> {
-    let _ = (path, MAX_MANIFEST_BYTES);
-    Ok(Vec::new())
+    let unreadable = |source| LoadError::Unreadable {
+        path: path.to_path_buf(),
+        source,
+    };
+    let metadata = fs::metadata(path).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            LoadError::Missing {
+                path: path.to_path_buf(),
+            }
+        } else {
+            unreadable(err)
+        }
+    })?;
+    if !metadata.is_file() {
+        return Err(LoadError::NotAFile {
+            path: path.to_path_buf(),
+        });
+    }
+    let limit = u64::try_from(MAX_MANIFEST_BYTES).map_or(u64::MAX, |max| max.saturating_add(1));
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(limit).read_to_end(&mut bytes))
+        .map_err(unreadable)?;
+    Ok(bytes)
 }
