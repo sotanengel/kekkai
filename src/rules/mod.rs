@@ -135,6 +135,7 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::CredentialValueInManifest,
     RuleId::ShellCommand,
     RuleId::NewApprovalBypass,
+    RuleId::BoundaryExceeded,
     RuleId::ExpiredWaiver,
     RuleId::CredentialInjectedAsEnv,
     RuleId::LongLivedCredential,

@@ -10,6 +10,9 @@ use assert_cmd::Command;
 use assert_cmd::cargo::cargo_bin_cmd;
 
 const MINIMAL: &str = include_str!("fixtures/minimal.yaml");
+const SAFE: &str = include_str!("fixtures/safe.yaml");
+const BOUNDARY: &str = include_str!("fixtures/boundary.yaml");
+const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
 fn kekkai() -> Command {
@@ -57,6 +60,52 @@ fn plan_detailed_exitcode_is_two_when_there_are_changes() {
         .current_dir(&dir)
         .assert()
         .code(EXIT_USAGE);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plan_with_boundary_passes_for_safe_manifest() {
+    let (dir, _) = temp_project();
+    fs::write(dir.join("harness.yaml"), SAFE).unwrap();
+    fs::write(dir.join("boundary.yaml"), BOUNDARY).unwrap();
+    let assert = kekkai()
+        .args(["plan", "--file", "harness.yaml", "--format", "json"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(doc["boundary_check"]["status"], "pass");
+    assert_eq!(doc["summary"]["errors"], 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plan_reports_e013_when_egress_exceeds_boundary() {
+    let (dir, _) = temp_project();
+    let text = SAFE.replacen(
+        "      - host: slack.com\n        port: 443\n        purpose: tool:slack-draft\n",
+        "      - host: slack.com\n        port: 443\n        purpose: tool:slack-draft\n      - host: evil.example\n        port: 443\n        purpose: model-api\n",
+        1,
+    );
+    fs::write(dir.join("harness.yaml"), text).unwrap();
+    fs::write(dir.join("boundary.yaml"), BOUNDARY).unwrap();
+    let assert = kekkai()
+        .args(["plan", "--file", "harness.yaml", "--format", "json"])
+        .current_dir(&dir)
+        .assert()
+        .code(EXIT_FAILURE);
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(doc["boundary_check"]["status"], "fail");
+    let checks = doc["checks"].as_array().unwrap();
+    assert!(checks.iter().any(|c| c["rule"] == "HARNESS-E013"), "{doc}");
+    assert!(
+        doc["boundary_check"]["counterexamples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c.as_str().unwrap().contains("evil.example")),
+        "{doc}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

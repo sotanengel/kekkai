@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod boundary;
 pub mod capability;
 pub mod cli;
 pub mod color;

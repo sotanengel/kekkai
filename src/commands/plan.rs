@@ -252,7 +252,7 @@ pub fn run_with_backend(
 
     let today = crate::rules::today_utc();
     let checked = crate::rules::check_plan(&parsed.manifest, &capability_diff, today);
-    let findings: Vec<Finding> = checked
+    let mut findings: Vec<Finding> = checked
         .findings
         .into_iter()
         .map(|diagnostic| locate_finding(&parsed, diagnostic))
@@ -260,15 +260,8 @@ pub fn run_with_backend(
     let rules = checked.rules;
 
     let changes = classify_changes(&parsed.manifest, &capability_diff, state.is_some());
-    let boundary_check = BoundaryCheck {
-        status: BoundaryStatus::NotConfigured,
-        boundary_ref: parsed
-            .manifest
-            .boundary
-            .as_ref()
-            .map(|b| b.reference.to_string()),
-        counterexamples: Vec::new(),
-    };
+    let (boundary_check, boundary_findings) = run_boundary_check(&manifest_dir, &parsed, &declared);
+    findings.extend(boundary_findings);
     let drift = match backend.status(&manifest_dir) {
         Actual::NotApplied | Actual::InSync => Vec::new(),
         Actual::Drift { notes } => notes,
@@ -387,6 +380,139 @@ fn caps_to_strings(caps: &[Capability]) -> Vec<String> {
         .map(Capability::as_str)
         .map(str::to_owned)
         .collect()
+}
+
+fn run_boundary_check(
+    manifest_dir: &Path,
+    parsed: &ParsedManifest,
+    declared: &CapabilitySet,
+) -> (BoundaryCheck, Vec<Finding>) {
+    let Some(boundary_ref) = parsed.manifest.boundary.as_ref() else {
+        return (
+            BoundaryCheck {
+                status: BoundaryStatus::NotConfigured,
+                boundary_ref: None,
+                counterexamples: Vec::new(),
+            },
+            Vec::new(),
+        );
+    };
+    let reference = boundary_ref.reference.as_str().to_owned();
+    match load_boundary(manifest_dir, &reference) {
+        Ok(boundary) => evaluate_boundary(parsed, declared, reference, &boundary),
+        Err((counterexample, message, fix)) => {
+            boundary_load_failure(parsed, reference, counterexample, message, fix)
+        }
+    }
+}
+
+fn load_boundary(
+    manifest_dir: &Path,
+    reference: &str,
+) -> Result<crate::boundary::Boundary, (String, String, String)> {
+    let path = manifest_dir.join(reference);
+    let bytes = fs::read(&path).map_err(|err| {
+        (
+            format!("unloadable:{err}"),
+            format!(
+                "boundary.ref \"{reference}\" を読めません（{err}）。subset 解析を実行できません。"
+            ),
+            "boundary.yaml のパスを確認するか、ファイルを配置してください。解析不能は合格扱いしません。"
+                .to_owned(),
+        )
+    })?;
+    let text = std::str::from_utf8(&bytes).map_err(|err| {
+        (
+            "not-utf8".to_owned(),
+            format!("boundary.ref \"{reference}\" が UTF-8 ではありません（{err}）。"),
+            "boundary.yaml を UTF-8 で保存してください。".to_owned(),
+        )
+    })?;
+    crate::boundary::parse(text).map_err(|err| {
+        (
+            format!("schema:{}", err.reason),
+            format!(
+                "boundary.ref \"{reference}\" のスキーマ違反: {}",
+                err.reason
+            ),
+            err.fix,
+        )
+    })
+}
+
+fn boundary_load_failure(
+    parsed: &ParsedManifest,
+    reference: String,
+    counterexample: String,
+    message: String,
+    fix: String,
+) -> (BoundaryCheck, Vec<Finding>) {
+    let diagnostic = Diagnostic::new(
+        crate::diagnostic::RuleId::BoundaryExceeded,
+        FieldPath::root().field("boundary").field("ref"),
+        message,
+        fix,
+    );
+    (
+        BoundaryCheck {
+            status: BoundaryStatus::Fail,
+            boundary_ref: Some(reference),
+            counterexamples: vec![counterexample],
+        },
+        vec![locate_finding(parsed, diagnostic)],
+    )
+}
+
+fn evaluate_boundary(
+    parsed: &ParsedManifest,
+    declared: &CapabilitySet,
+    reference: String,
+    boundary: &crate::boundary::Boundary,
+) -> (BoundaryCheck, Vec<Finding>) {
+    let outcome = crate::boundary::check(&parsed.manifest, declared, boundary);
+    if outcome.counterexamples.is_empty() {
+        return (
+            BoundaryCheck {
+                status: BoundaryStatus::Pass,
+                boundary_ref: Some(reference),
+                counterexamples: Vec::new(),
+            },
+            Vec::new(),
+        );
+    }
+    let counterexamples: Vec<String> = outcome
+        .counterexamples
+        .iter()
+        .map(|c| format!("{}:{}", c.kind, c.detail))
+        .collect();
+    let findings = outcome
+        .counterexamples
+        .into_iter()
+        .map(|cx| {
+            let path =
+                FieldPath::parse(&cx.path).unwrap_or_else(|_| FieldPath::root().field("boundary"));
+            locate_finding(
+                parsed,
+                Diagnostic::new(
+                    crate::diagnostic::RuleId::BoundaryExceeded,
+                    path,
+                    format!(
+                        "boundary（{}）超過: {}。{}",
+                        boundary.name, cx.detail, cx.fix
+                    ),
+                    cx.fix,
+                ),
+            )
+        })
+        .collect();
+    (
+        BoundaryCheck {
+            status: BoundaryStatus::Fail,
+            boundary_ref: Some(reference),
+            counterexamples,
+        },
+        findings,
+    )
 }
 
 fn locate_finding(parsed: &ParsedManifest, diagnostic: Diagnostic) -> Finding {
@@ -715,6 +841,11 @@ mod tests {
     #[test]
     fn safe_example_plans_with_permission_increases() {
         let (dir, file) = temp_project(SAFE);
+        std::fs::write(
+            dir.join("boundary.yaml"),
+            include_str!("../../tests/fixtures/boundary.yaml"),
+        )
+        .unwrap();
         let report = run(
             &Options {
                 file: Some(file),

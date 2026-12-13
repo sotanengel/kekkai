@@ -86,6 +86,7 @@ exit: 1
   合格  [HARNESS-E010] 検査内容: credentialの値が宣言に直接書かれています
   検出  [HARNESS-E011] 検査内容: toolがシェル経由で実行されます（1件）
   合格  [HARNESS-E012] 検査内容: 承認なしで実行できる不可逆な作用が追加されます
+  合格  [HARNESS-E013] 検査内容: 宣言がboundaryを超えています
   合格  [HARNESS-E014] 検査内容: 期限切れのwaiverがあります
   検出  [HARNESS-W001] 検査内容: credentialを環境変数で注入しています（1件）
   合格  [HARNESS-W002] 検査内容: long-livedなcredentialがあります
@@ -95,7 +96,5 @@ exit: 1
   合格  [HARNESS-W006] 検査内容: コスト上限が極端に大きい値です
   合格  [HARNESS-W007] 検査内容: vault-refを解決できません
   検出  [HARNESS-W008] 検査内容: boundaryが設定されていません（1件）
-validateの対象外のルール（検査していないため、合格とはみなしません）:
-  HARNESS-E013
 
 validate失敗: エラー 8、警告 4。
