@@ -846,6 +846,8 @@ fn tool(field: &Field<'_>) -> Result<Tool<Draft>, SchemaError> {
             "approval",
             "requires_scope",
             "description",
+            "version",
+            "digest",
         ],
     )?;
     let name = name(&f.require("name", "name: doc-search")?, "doc-search")?;
@@ -903,6 +905,14 @@ fn tool(field: &Field<'_>) -> Result<Tool<Draft>, SchemaError> {
         Some(d) => text(&d, "社内文書を検索する")?,
         None => default_text("", &field.path)?,
     };
+    let version = match f.take("version") {
+        Some(field) => Some(nonempty_text(&field, "1.4.0")?),
+        None => None,
+    };
+    let digest = match f.take("digest") {
+        Some(field) => Some(tool_digest(&field)?),
+        None => None,
+    };
     f.finish()?;
     Ok(Tool {
         name,
@@ -913,7 +923,30 @@ fn tool(field: &Field<'_>) -> Result<Tool<Draft>, SchemaError> {
         approval,
         requires_scope,
         description,
+        version,
+        digest,
     })
+}
+
+fn tool_digest(field: &Field<'_>) -> Result<Text, SchemaError> {
+    let value = nonempty_text(
+        field,
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    )?;
+    let raw = value.as_str();
+    let hex = raw.strip_prefix("sha256:").unwrap_or("");
+    let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    if ok {
+        Ok(value)
+    } else {
+        Err(invalid(
+            field,
+            Invalid {
+                reason: format!("digest \"{raw}\" は sha256: と64桁の16進数ではありません。"),
+                fix: "digest: sha256: のあとに64桁の16進数を書いてください。".to_owned(),
+            },
+        ))
+    }
 }
 
 fn command_spec(field: &Field<'_>) -> Result<CommandSpec, SchemaError> {

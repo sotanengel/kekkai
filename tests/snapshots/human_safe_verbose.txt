@@ -1,7 +1,7 @@
 $ kekkai validate --verbose
 exit: 0
 --- stdout ---
-宣言: harness.yaml (sha256:7ef3ec8a17e2...)
+宣言: harness.yaml (sha256:6e6a419af81f...)
 
 検査したルール:
   合格  [HARNESS-E001] 検査内容: toolの権限がruntimeの宣言を超えています
@@ -36,6 +36,7 @@ exit: 0
   合格  [HARNESS-W014] 検査内容: resources.timeoutとlimits.time.per_taskが一致しません
   合格  [HARNESS-W015] 検査内容: egressに重複したホストがあります
   合格  [HARNESS-W016] 検査内容: コスト上限が極端に小さい値です
+  合格  [HARNESS-W017] 検査内容: toolのversionもdigestもありません
 
 validate成功: エラー 0、警告 0。
 --- stderr ---

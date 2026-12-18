@@ -240,6 +240,26 @@ impl ByteSize {
     pub const fn bytes(self) -> u64 {
         self.bytes
     }
+
+    /// Compose Specification byte suffix (`k`/`m`/`g`/`t`, powers of 1024).
+    ///
+    /// The manifest keeps binary IEC units (`Ki`/`Mi`/`Gi`/`Ti`). Compose's
+    /// parser rejects those suffixes (`invalid suffix: 'gi'`). `compose-go`
+    /// treats `k`/`m`/`g`/`t` as powers of 1024, so `2Gi` and `2g` are the
+    /// same number of bytes.
+    ///
+    /// Spec: <https://compose-spec.github.io/compose-spec/spec.html#specifying-byte-values>
+    #[must_use]
+    pub fn to_compose_unit(self) -> String {
+        let bytes = self.bytes;
+        for (unit, shift) in [("t", 40_u32), ("g", 30), ("m", 20), ("k", 10)] {
+            let scale = 1_u64 << shift;
+            if bytes != 0 && bytes.is_multiple_of(scale) {
+                return format!("{}{unit}", bytes / scale);
+            }
+        }
+        bytes.to_string()
+    }
 }
 
 impl fmt::Display for ByteSize {
@@ -751,6 +771,17 @@ mod tests {
         assert_eq!(ByteSize::from_bytes(2 << 30).to_string(), "2Gi");
         assert_eq!(ByteSize::from_bytes(512 << 20).to_string(), "512Mi");
         assert_eq!(ByteSize::from_bytes(1536).to_string(), "1536");
+    }
+
+    #[test]
+    fn compose_units_use_compose_spec_suffixes() {
+        // Compose spec byte units are b/k/m/g (powers of 1024 in compose-go).
+        // Kubernetes Gi/Mi are rejected by `docker compose config` (`invalid suffix: 'gi'`).
+        assert_eq!(ByteSize::parse("2Gi").unwrap().to_compose_unit(), "2g");
+        assert_eq!(ByteSize::parse("512Mi").unwrap().to_compose_unit(), "512m");
+        assert_eq!(ByteSize::parse("1Ki").unwrap().to_compose_unit(), "1k");
+        assert_eq!(ByteSize::parse("1Ti").unwrap().to_compose_unit(), "1t");
+        assert_eq!(ByteSize::from_bytes(1536).to_compose_unit(), "1536");
     }
 
     #[test]

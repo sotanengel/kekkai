@@ -2,7 +2,7 @@ $ kekkai validate
 exit: 1
 --- stdout ---
 --- stderr ---
-宣言: harness.yaml (sha256:df7a1c672626...)
+宣言: harness.yaml (sha256:388c58a313eb...)
 
 検査エラー:
   [HARNESS-E006] 危険なディレクトリをマウントしています
@@ -21,22 +21,22 @@ exit: 1
     修正: command: ["mail-mcp", "--all"] のように、プログラムと引数を配列で書いてください。
 
   [HARNESS-E007] untrusted入力の読み手と外部送信toolが同居しています
-    場所: tools[mail-reader].input_trust (harness.yaml:26:5), tools[slack-send] (harness.yaml:28:5)
+    場所: tools[mail-reader].input_trust (harness.yaml:27:5), tools[slack-send] (harness.yaml:29:5)
     理由: mail-reader は untrusted な入力を読み、slack-send は外部送信できます。入力中の指示で送信が誘発される経路（prompt injection）が成立します。
     修正: slack-send に approval: required を付けるか、mail-reader と slack-send を別エージェントに分けてください。
 
   [HARNESS-E002] irreversibleなtoolに承認ゲートがありません
-    場所: tools[slack-send].approval (harness.yaml:28:5)
+    場所: tools[slack-send].approval (harness.yaml:29:5)
     理由: permissions.irreversible=true ですが tool slack-send の approval が required ではありません。
     修正: approval: required を追加してください。
 
   [HARNESS-E003] credentialのスコープが広すぎます
-    場所: credentials[gmail-token].scope (harness.yaml:44:5)
+    場所: credentials[gmail-token].scope (harness.yaml:46:5)
     理由: credential gmail-token の scope "gmail:full-access" は広すぎます（admin / *:* / full-access 等）。
     修正: 必要最小限のスコープ文字列に書き換えてください。
 
   [HARNESS-E003] credentialのスコープが広すぎます
-    場所: credentials[slack-admin-token].scope (harness.yaml:48:5)
+    場所: credentials[slack-admin-token].scope (harness.yaml:50:5)
     理由: credential slack-admin-token の scope "slack:admin" は広すぎます（admin / *:* / full-access 等）。
     修正: 必要最小限のスコープ文字列に書き換えてください。
 
@@ -62,12 +62,12 @@ exit: 1
     修正: workspace を read-only にするか、untrusted tool を分離してください。
 
   [HARNESS-W009] credentialが未使用または不適切に使用されています
-    場所: tools[mail-reader].credentials (harness.yaml:27:5)
+    場所: tools[mail-reader].credentials (harness.yaml:28:5)
     理由: tool mail-reader は network:none ですが、外部APIのcredential "gmail-token" を持っています。
     修正: permissions.network を egress-declared にするか、credentialを削除してください。
 
   [HARNESS-W001] credentialを環境変数で注入しています
-    場所: credentials[openai-key].inject (harness.yaml:40:5)
+    場所: credentials[openai-key].inject (harness.yaml:42:5)
     理由: credential openai-key の inject が env です。プロセス環境から読めます。
     修正: inject: egress-proxy を推奨します。
 

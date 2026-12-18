@@ -2,11 +2,11 @@ $ kekkai validate
 exit: 2
 --- stdout ---
 --- stderr ---
-宣言: harness.yaml (sha256:013c025e78a4...)
+宣言: harness.yaml (sha256:06bf57f5d787...)
 
 スキーマ違反:
-    場所: tools[0].input_trsut (harness.yaml:46:5)
+    場所: tools[0].input_trsut (harness.yaml:47:5)
     理由: 未知のフィールド input_trsut があります。書き間違いで権限が意図せず緩むのを防ぐため、未知のフィールドはエラーにしています。
-    修正: input_trust の書き間違いではありませんか。tools[0] に書けるフィールド: name, source, command, url, permissions, input_trust, credentials, approval, requires_scope, description
+    修正: input_trust の書き間違いではありませんか。tools[0] に書けるフィールド: name, source, command, url, permissions, input_trust, credentials, approval, requires_scope, description, version, digest
 
 validate失敗: スキーマ違反のため検査を中断しました。

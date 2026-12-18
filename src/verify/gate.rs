@@ -59,11 +59,11 @@ impl RequiredSuites {
 pub fn required_suites(diff: &CapabilityDiff, eval_required_on_increase: bool) -> RequiredSuites {
     if diff.has_permission_increase() {
         RequiredSuites {
-            policy: false,
+            policy: diff.has_tool_identity_change(),
             injection: true,
             eval: eval_required_on_increase,
         }
-    } else if diff.is_permission_decrease_only() {
+    } else if diff.has_tool_identity_change() || diff.is_permission_decrease_only() {
         RequiredSuites {
             policy: true,
             injection: false,
@@ -127,6 +127,15 @@ struct PlanDiff {
     added: Vec<String>,
     #[serde(default)]
     removed: Vec<String>,
+    #[serde(default)]
+    tool_identity: Vec<PlanToolIdentity>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PlanToolIdentity {
+    name: String,
+    from: String,
+    to: String,
 }
 
 impl PlanForVerify {
@@ -146,6 +155,16 @@ impl PlanForVerify {
                 .removed
                 .iter()
                 .map(Capability::new)
+                .collect(),
+            tool_identity: self
+                .capability_diff
+                .tool_identity
+                .iter()
+                .map(|change| crate::capability::ToolIdentityChange {
+                    name: change.name.clone(),
+                    from: change.from.clone(),
+                    to: change.to.clone(),
+                })
                 .collect(),
         }
     }
@@ -173,6 +192,7 @@ mod tests {
         let diff = CapabilityDiff {
             added: vec![Capability::new("tool:x:read")],
             removed: vec![],
+            tool_identity: vec![],
         };
         assert_eq!(
             required_suites(&diff, false),
@@ -193,10 +213,32 @@ mod tests {
     }
 
     #[test]
+    fn tool_identity_change_requires_policy_not_injection() {
+        let diff = CapabilityDiff {
+            added: vec![],
+            removed: vec![],
+            tool_identity: vec![crate::capability::ToolIdentityChange {
+                name: "doc-search".to_owned(),
+                from: "version=1.0.0".to_owned(),
+                to: "version=1.4.0".to_owned(),
+            }],
+        };
+        assert_eq!(
+            required_suites(&diff, true),
+            RequiredSuites {
+                policy: true,
+                injection: false,
+                eval: false
+            }
+        );
+    }
+
+    #[test]
     fn decrease_requires_policy_only() {
         let diff = CapabilityDiff {
             added: vec![],
             removed: vec![Capability::new("tool:x:read")],
+            tool_identity: vec![],
         };
         assert_eq!(
             required_suites(&diff, true),

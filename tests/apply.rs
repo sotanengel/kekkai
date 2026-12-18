@@ -26,6 +26,22 @@ fn temp_dir() -> PathBuf {
 }
 
 #[test]
+fn apply_rejects_backend_other_than_docker() {
+    let dir = temp_dir();
+    kekkai().args(["init"]).current_dir(&dir).assert().success();
+    kekkai()
+        .args(["apply", "--auto-approve", "--backend", "podman"])
+        .current_dir(&dir)
+        .assert()
+        .code(2);
+    assert!(
+        !dir.join(".harness/state.json").exists(),
+        "rejected apply must not advance a release"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn init_apply_status_rollback_round_trip() {
     let dir = temp_dir();
     kekkai().args(["init"]).current_dir(&dir).assert().success();

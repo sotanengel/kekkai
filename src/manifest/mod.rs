@@ -122,11 +122,11 @@ mod tests {
     fn a_duplicate_name_is_located_at_the_second_declaration() {
         const SAFE: &str = include_str!("../../tests/fixtures/safe.yaml");
         for (from, to, line) in [
-            ("  - name: slack-draft", "  - name: doc-search", 48),
+            ("  - name: slack-draft", "  - name: doc-search", 49),
             (
                 "  - name: slack-bot-token",
                 "  - name: anthropic-api-key",
-                66,
+                68,
             ),
         ] {
             let err = parse_manifest_bytes(SAFE.replacen(from, to, 1).as_bytes()).unwrap_err();

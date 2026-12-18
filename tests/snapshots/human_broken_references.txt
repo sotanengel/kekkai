@@ -2,7 +2,7 @@ $ kekkai validate
 exit: 1
 --- stdout ---
 --- stderr ---
-宣言: harness.yaml (sha256:83d9704214d9...)
+宣言: harness.yaml (sha256:68a6b650ba58...)
 
 検査エラー:
   [HARNESS-E009] 宣言内の名前参照が解決できません
@@ -22,7 +22,7 @@ exit: 1
     修正: slack-draft の書き間違いであれば、purpose: tool:slack-draft と書き換えてください。この接続先が不要なら runtime.network.egress[1] を削除してください。
 
   [HARNESS-E009] 宣言内の名前参照が解決できません
-    場所: tools[doc-search].credentials[0] (harness.yaml:47:19)
+    場所: tools[doc-search].credentials[0] (harness.yaml:48:19)
     理由: tool doc-search の credentials[0] が credential github-pat を参照していますが、credentials にその名前の宣言がありません。宣言済みの credential: anthropic-api-key, slack-bot-token。
     修正: tool doc-search に github-pat が不要なら credentials: [] と書き換えてください。必要なら、credentials の要素として次を追加してください:
             - name: github-pat
@@ -34,7 +34,7 @@ exit: 1
 
 警告:
   [HARNESS-W009] credentialが未使用または不適切に使用されています
-    場所: credentials[anthropic-api-key].name (harness.yaml:60:5)
+    場所: credentials[anthropic-api-key].name (harness.yaml:62:5)
     理由: credential anthropic-api-key は宣言されていますが、modelやtoolで使用されていません。
     修正: 不要なcredentialを削除するか、適切なtoolで使用してください。
 

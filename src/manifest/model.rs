@@ -428,6 +428,10 @@ pub struct Tool<P: Phase> {
     pub requires_scope: Vec<Scope>,
     /// A human description; empty by default.
     pub description: Text,
+    /// Pinned release of the tool binary. Absent when unset.
+    pub version: Option<Text>,
+    /// Pinned digest (`sha256:` + 64 hex digits). Absent when unset.
+    pub digest: Option<Text>,
 }
 
 /// Where a credential's value comes from, with the field that locates it.
@@ -706,6 +710,8 @@ impl Tool<Draft> {
             approval: self.approval,
             requires_scope: self.requires_scope.clone(),
             description: self.description.clone(),
+            version: self.version.clone(),
+            digest: self.digest.clone(),
         })
     }
 }

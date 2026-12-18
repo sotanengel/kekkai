@@ -109,6 +109,13 @@ pub fn apply(report: &crate::commands::apply::Report, options: Options) -> Rende
             ),
             ..Rendered::default()
         },
+        Outcome::BackendRejected { message, fix } => Rendered {
+            stderr: format!(
+                "{}: {message}\n  修正: {fix}\n",
+                paint(names::COMMAND, RED, options.color.stderr),
+            ),
+            ..Rendered::default()
+        },
     }
 }
 
@@ -713,6 +720,17 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
                 }
                 text.push('\n');
             }
+            if !body.capability_diff.tool_identity.is_empty() && !quiet {
+                text.push_str("tool実体の変更:\n");
+                for change in &body.capability_diff.tool_identity {
+                    let _ = writeln!(
+                        text,
+                        "  ~ {} （{} -> {}）",
+                        change.name, change.from, change.to
+                    );
+                }
+                text.push('\n');
+            }
 
             if !body.drift.is_empty() && !quiet {
                 text.push_str(&paint("drift:\n", YELLOW, color));
@@ -749,6 +767,10 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
                 if body.capability_diff.has_permission_increase() && succeeded {
                     text.push_str(
                         "検証: 権限増分があるため、apply前に verify --suite injection が必要です\n\n",
+                    );
+                } else if body.capability_diff.has_tool_identity_change() && succeeded {
+                    text.push_str(
+                        "検証: tool実体の変更があるため、apply前に verify --suite policy が必要です\n\n",
                     );
                 } else {
                     text.push('\n');
@@ -811,7 +833,7 @@ mod tests {
         assert_eq!(out.stderr, "");
         assert_eq!(
             out.stdout,
-            "宣言: harness.yaml (sha256:7ef3ec8a17e2...)\n\nvalidate成功: エラー 0、警告 0。\n"
+            "宣言: harness.yaml (sha256:6e6a419af81f...)\n\nvalidate成功: エラー 0、警告 0。\n"
         );
     }
 
@@ -899,7 +921,7 @@ mod tests {
         let err = &out.stderr;
         assert!(err.contains("スキーマ違反"), "{err}");
         assert!(
-            err.contains("場所: tools[0].input_trsut (harness.yaml:46:5)"),
+            err.contains("場所: tools[0].input_trsut (harness.yaml:47:5)"),
             "{err}"
         );
         assert!(err.contains("理由: "), "{err}");

@@ -81,6 +81,14 @@ impl Report {
 /// Runs `kekkai init`.
 #[must_use]
 pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
+    if let Err(err) = crate::backend::require_docker_backend(&options.backend) {
+        return Report {
+            outcome: Outcome::Conflict {
+                message: err.message,
+                fix: err.fix,
+            },
+        };
+    }
     let root = match resolve_root(options.dir.as_deref(), cwd) {
         Ok(root) => root,
         Err(err) => {

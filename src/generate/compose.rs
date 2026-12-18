@@ -10,12 +10,12 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Pa
     let name = manifest.metadata.name.as_str();
     let image = manifest.runtime.image.text();
     let cpu = manifest.runtime.resources.cpu.to_string();
-    let memory = manifest.runtime.resources.memory.to_string();
+    let memory = manifest.runtime.resources.memory.to_compose_unit();
     let workspace = resolve_bind_source(
         manifest_dir,
         manifest.runtime.filesystem.workspace.path.as_str(),
     );
-    let tmp = manifest.runtime.filesystem.tmp_size.to_string();
+    let tmp = manifest.runtime.filesystem.tmp_size.to_compose_unit();
     let has_egress = !manifest.runtime.network.egress.is_empty();
 
     let mut used_targets: HashMap<String, usize> = HashMap::new();

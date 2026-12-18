@@ -55,6 +55,23 @@ fn init_creates_layout_and_plan_succeeds() {
 }
 
 #[test]
+fn init_rejects_backend_other_than_docker() {
+    for backend in ["podman", ""] {
+        let dir = temp_dir();
+        kekkai()
+            .args(["init", "--backend", backend])
+            .current_dir(&dir)
+            .assert()
+            .code(EXIT_USAGE);
+        assert!(
+            !dir.join("harness.yaml").exists(),
+            "invalid backend must not write a manifest"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn init_refuses_existing_manifest() {
     let dir = temp_dir();
     fs::write(dir.join("harness.yaml"), "already\n").unwrap();
