@@ -153,7 +153,7 @@ fn envoy_config_validates_when_opted_in() {
             "--rm",
             "-v",
             &format!("{}:/etc/envoy/envoy.yaml:ro", config.display()),
-            "envoyproxy/envoy:v1.31.5",
+            "envoyproxy/envoy:v1.40.2",
             "envoy",
             "--mode",
             "validate",

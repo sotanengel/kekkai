@@ -368,7 +368,8 @@ impl ProxyRun {
             assert!(!body.contains(REAL_SECRET), "{body}");
         }
         let envoy_text = envoy.unwrap_or(arts.egress_proxy.as_str());
-        let compose = insert_before_networks(&arts.docker_compose, extra_service);
+        let compose =
+            use_documentation_subnet(&insert_before_networks(&arts.docker_compose, extra_service));
         fs::write(dir.join("docker-compose.yaml"), compose).unwrap();
         fs::write(dir.join("egress-proxy.yaml"), envoy_text).unwrap();
         if let Some(config) = &arts.codex_config {
@@ -421,6 +422,22 @@ impl ProxyRun {
         command
     }
 
+    fn curl_output(&self, args: &[&str]) -> std::process::Output {
+        Command::new("docker")
+            .env("DOCKER_HOST", &self.docker_host)
+            .env("DOCKER_CONFIG", &self.docker_config)
+            .args([
+                "run",
+                "--rm",
+                "--network",
+                &self.network,
+                "curlimages/curl:8.11.1",
+            ])
+            .args(args)
+            .output()
+            .expect("docker run curl")
+    }
+
     fn curl(&self, args: &[&str]) -> String {
         let mut last = String::new();
         for _ in 0..8 {
@@ -459,6 +476,27 @@ impl Drop for ProxyRun {
             .status();
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// `192.0.2.0/24` is TEST-NET-1, outside the generated deny list.
+/// Docker's default bridge ranges are private and would be refused.
+fn use_documentation_subnet(compose: &str) -> String {
+    compose.replacen(
+        "  external:\n    driver: bridge\n",
+        "  external:\n    driver: bridge\n    ipam:\n      config:\n        - subnet: 192.0.2.0/24\n          gateway: 192.0.2.1\n",
+        1,
+    )
+}
+
+fn attach_private_net(compose: &str) -> String {
+    let with_proxy = compose.replacen(
+        "      - internal\n      - external\n",
+        "      - internal\n      - external\n      - private\n",
+        1,
+    );
+    format!(
+        "{with_proxy}  private:\n    driver: bridge\n    ipam:\n      config:\n        - subnet: 10.66.0.0/24\n          gateway: 10.66.0.1\n"
+    )
 }
 
 fn insert_before_networks(compose: &str, service: &str) -> String {
@@ -721,4 +759,398 @@ credentials:
     );
     assert!(!run.dir.join("workspace/.codex/config.toml").exists());
     assert!(run.dir.join("codex-home/config.toml").is_file());
+}
+
+const DNS_SERVER: &str = r#"import socket
+import struct
+from pathlib import Path
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("0.0.0.0", 53))
+
+def question_end(data):
+    index = 12
+    while index < len(data):
+        length = data[index]
+        if length == 0:
+            return index + 5
+        index += 1 + length
+    raise ValueError("bad question")
+
+while True:
+    data, addr = sock.recvfrom(512)
+    try:
+        end = question_end(data)
+    except ValueError:
+        continue
+    ip = Path("/dns/ip").read_text(encoding="utf-8").strip()
+    parts = bytes(int(piece) for piece in ip.split("."))
+    header = bytearray(data[:12])
+    header[2] = 0x84
+    header[3] = 0x00
+    header[4:6] = b"\x00\x01"
+    header[6:8] = b"\x00\x01"
+    header[8:10] = b"\x00\x00"
+    header[10:12] = b"\x00\x00"
+    answer = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 0, 4) + parts
+    sock.sendto(bytes(header) + data[12:end] + answer, addr)
+"#;
+
+const HTTP_HIT: &str = r#"import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+port = int(sys.argv[1])
+path = Path(sys.argv[2])
+marker = sys.argv[3].encode()
+path.parent.mkdir(parents=True, exist_ok=True)
+
+class Handler(BaseHTTPRequestHandler):
+    def record(self):
+        length = int(self.headers.get("content-length", "0"))
+        if length:
+            _ = self.rfile.read(length)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("hit\n")
+        self.send_response(200)
+        self.send_header("content-type", "text/plain")
+        self.end_headers()
+        self.wfile.write(marker)
+
+    def do_GET(self):
+        self.record()
+
+    def do_POST(self):
+        self.record()
+
+    def log_message(self, _format, *_args):
+        return
+
+ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+"#;
+
+const TCP_HIT: &str = r#"import socket
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+path.parent.mkdir(parents=True, exist_ok=True)
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("0.0.0.0", 443))
+server.listen()
+while True:
+    client, _addr = server.accept()
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("accept\n")
+    client.close()
+"#;
+
+fn point_cluster_at_resolver(envoy: &str) -> String {
+    // `dns_resolvers` is ignored on Envoy 1.40. The typed resolver is what
+    // the cluster actually queries.
+    // <https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/config/cluster/v3/cluster.proto>
+    envoy.replace(
+        "    dns_lookup_family: V4_ONLY\n",
+        "    dns_lookup_family: V4_ONLY\n    typed_dns_resolver_config:\n      name: envoy.network.dns_resolver.cares\n      typed_config:\n        \"@type\": type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig\n        resolvers:\n          - socket_address:\n              address: 192.0.2.53\n              port_value: 53\n    dns_refresh_rate: 1s\n",
+    )
+}
+
+fn service_logs(run: &ProxyRun) -> String {
+    let output = run.compose().args(["logs", "--no-color"]).output();
+    match output {
+        Ok(output) => format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+        Err(err) => format!("logs failed: {err}"),
+    }
+}
+
+fn prepare_dns(dir: &Path, ip: &str) {
+    fs::create_dir_all(dir.join("dns")).unwrap();
+    fs::create_dir_all(dir.join("hit")).unwrap();
+    fs::write(dir.join("dns/server.py"), DNS_SERVER).unwrap();
+    fs::write(dir.join("dns/ip"), ip).unwrap();
+    fs::write(dir.join("http_hit.py"), HTTP_HIT).unwrap();
+    fs::write(dir.join("tcp_hit.py"), TCP_HIT).unwrap();
+}
+
+const NAME_SERVICES: &str = r#"
+  dns-mock:
+    image: python:3.12-alpine
+    networks:
+      external:
+        ipv4_address: 192.0.2.53
+    volumes:
+      - ./dns:/dns
+    command: ["python", "/dns/server.py"]
+  public-mock:
+    image: python:3.12-alpine
+    networks:
+      external:
+        ipv4_address: 192.0.2.20
+    volumes:
+      - ./http_hit.py:/http_hit.py:ro
+      - ./hit:/hit
+    command: ["python", "/http_hit.py", "8080", "/hit/public", "public-ok"]
+  private-mock:
+    image: python:3.12-alpine
+    networks:
+      private:
+        ipv4_address: 10.66.0.10
+    volumes:
+      - ./http_hit.py:/http_hit.py:ro
+      - ./hit:/hit
+      - ./tcp_hit.py:/tcp_hit.py:ro
+    command: ["python", "/http_hit.py", "8080", "/hit/private", "private-hit"]
+"#;
+
+fn install_private_net(run: &ProxyRun) {
+    let compose = fs::read_to_string(run.dir.join("docker-compose.yaml")).unwrap();
+    fs::write(
+        run.dir.join("docker-compose.yaml"),
+        attach_private_net(&compose),
+    )
+    .unwrap();
+}
+
+fn curl_text(run: &ProxyRun, args: &[&str]) -> (bool, String) {
+    let output = run.curl_output(args);
+    (
+        output.status.success(),
+        format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )
+}
+
+#[test]
+#[ignore = "needs a normal Docker daemon; CI job docker-runtime runs this"]
+fn inject_private_resolution_is_denied_before_connect() {
+    let manifest = proxy_manifest(
+        "privatedns",
+        r"credentials:
+  - name: anthropic-api-key
+    source: env
+    env: ANTHROPIC_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: claude-code
+",
+    );
+    let parsed = parse_manifest(&manifest).unwrap();
+    let arts = generate::artifacts(
+        &parsed.manifest,
+        &manifest,
+        ManifestHash::of(manifest.as_bytes()),
+        Path::new("/project"),
+    );
+    let envoy = point_cluster_at_resolver(&retarget_inject_to_http_mock(&arts.egress_proxy))
+        .replace("address: header-mock", "address: blocked.test");
+    let run = ProxyRun::start("privatedns", &manifest, Some(&envoy), NAME_SERVICES);
+    install_private_net(&run);
+    prepare_dns(&run.dir, "10.66.0.10");
+    run.up(&["egress-proxy", "dns-mock", "private-mock"]);
+    let mut ok = false;
+    let mut body = String::new();
+    for _ in 0..8 {
+        let attempt = curl_text(
+            &run,
+            &[
+                "-sS",
+                "-m",
+                "15",
+                "-w",
+                "\n%{http_code}",
+                "-d",
+                "{}",
+                "http://egress-proxy:10001/anthropic/v1/messages",
+            ],
+        );
+        ok = attempt.0;
+        body = attempt.1;
+        let private_log = fs::read_to_string(run.dir.join("hit/private")).unwrap_or_default();
+        assert!(
+            private_log.is_empty(),
+            "private mock was connected before the deny: {private_log}\n{body}"
+        );
+        if ok && body.contains("RBAC") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert!(
+        ok,
+        "deny should be an HTTP response, not a connection failure: {body}"
+    );
+    assert!(
+        body.contains("RBAC") && body.trim_end().ends_with("403"),
+        "private resolution should be RBAC 403, distinct from the allow-list body, got {body}\n{}",
+        service_logs(&run)
+    );
+    assert!(
+        !body.contains("kekkai: host not in egress allow list"),
+        "RBAC deny must not look like an unknown host, got {body}"
+    );
+}
+
+#[test]
+#[ignore = "needs a normal Docker daemon; CI job docker-runtime runs this"]
+fn inject_rebinding_to_private_does_not_connect() {
+    let manifest = proxy_manifest(
+        "rebind",
+        r"credentials:
+  - name: anthropic-api-key
+    source: env
+    env: ANTHROPIC_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: claude-code
+",
+    );
+    let parsed = parse_manifest(&manifest).unwrap();
+    let arts = generate::artifacts(
+        &parsed.manifest,
+        &manifest,
+        ManifestHash::of(manifest.as_bytes()),
+        Path::new("/project"),
+    );
+    let envoy = point_cluster_at_resolver(&retarget_inject_to_http_mock(&arts.egress_proxy))
+        .replace("address: header-mock", "address: rebind.test");
+    let run = ProxyRun::start("rebind", &manifest, Some(&envoy), NAME_SERVICES);
+    install_private_net(&run);
+    prepare_dns(&run.dir, "192.0.2.20");
+    run.up(&["egress-proxy", "dns-mock", "public-mock", "private-mock"]);
+    let mut first = String::new();
+    for _ in 0..8 {
+        let (ok, body) = curl_text(
+            &run,
+            &[
+                "-sS",
+                "-m",
+                "15",
+                "-d",
+                "{}",
+                "http://egress-proxy:10001/anthropic/v1/messages",
+            ],
+        );
+        first = body;
+        if ok && first.contains("public-ok") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert!(
+        first.contains("public-ok"),
+        "first answer is a documentation address and must succeed, got {first}\n{}",
+        service_logs(&run)
+    );
+    fs::write(run.dir.join("dns/ip"), "10.66.0.10").unwrap();
+    let mut last = String::new();
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let (ok, body) = curl_text(
+            &run,
+            &[
+                "-sS",
+                "-m",
+                "15",
+                "-w",
+                "\n%{http_code}",
+                "-d",
+                "{}",
+                "http://egress-proxy:10001/anthropic/v1/messages",
+            ],
+        );
+        last = body;
+        let private_log = fs::read_to_string(run.dir.join("hit/private")).unwrap_or_default();
+        assert!(
+            private_log.is_empty(),
+            "rebinding reached the private mock: {private_log}\n{last}"
+        );
+        if ok && last.contains("RBAC") && last.trim_end().ends_with("403") {
+            return;
+        }
+    }
+    panic!("second resolution was not denied on the address used for the connection: {last}");
+}
+
+#[test]
+#[ignore = "needs a normal Docker daemon; CI job docker-runtime runs this"]
+fn connect_private_resolution_reaches_upstream_and_is_disclosed() {
+    let manifest = proxy_manifest(
+        "connectgap",
+        r"  network:
+    egress:
+      - host: allowed.test
+        port: 443
+        purpose: model-api
+",
+    );
+    let parsed = parse_manifest(&manifest).unwrap();
+    let arts = generate::artifacts(
+        &parsed.manifest,
+        &manifest,
+        ManifestHash::of(manifest.as_bytes()),
+        Path::new("/project"),
+    );
+    assert!(
+        arts.egress_proxy
+            .contains("DNS gap: CONNECT passthrough does not check the resolved address")
+    );
+    let design = include_str!("../docs/agent-harness-cli-design.md");
+    assert!(design.contains("未対応: CONNECT素通しは解決済みIPを検査しない"));
+    let envoy = point_cluster_at_resolver(&arts.egress_proxy);
+    let services = r#"
+  dns-mock:
+    image: python:3.12-alpine
+    networks:
+      external:
+        ipv4_address: 192.0.2.53
+    volumes:
+      - ./dns:/dns
+    command: ["python", "/dns/server.py"]
+  private-mock:
+    image: python:3.12-alpine
+    networks:
+      private:
+        ipv4_address: 10.66.0.10
+    volumes:
+      - ./tcp_hit.py:/tcp_hit.py:ro
+      - ./hit:/hit
+    command: ["python", "/tcp_hit.py", "/hit/connect"]
+"#;
+    let run = ProxyRun::start("connectgap", &manifest, Some(&envoy), services);
+    install_private_net(&run);
+    prepare_dns(&run.dir, "10.66.0.10");
+    run.up(&["egress-proxy", "dns-mock", "private-mock"]);
+    let mut last = String::new();
+    for _ in 0..8 {
+        let (_, body) = curl_text(
+            &run,
+            &[
+                "-sS",
+                "-m",
+                "15",
+                "-k",
+                "-x",
+                "http://egress-proxy:10000",
+                "https://allowed.test/",
+            ],
+        );
+        last = body;
+        let hit = fs::read_to_string(run.dir.join("hit/connect")).unwrap_or_default();
+        if hit.contains("accept") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    let hit = fs::read_to_string(run.dir.join("hit/connect")).unwrap_or_default();
+    panic!(
+        "CONNECT to a private resolution was expected to reach the mock and stay disclosed. hit={hit:?} curl={last}"
+    );
 }

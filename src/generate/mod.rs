@@ -564,4 +564,63 @@ limits:
         assert!(arts.docker_compose.contains("\n  external:\n"));
         assert!(!proxy_publishes_host_port(&arts.docker_compose));
     }
+
+    #[test]
+    fn inject_clusters_deny_resolved_special_purpose_addresses() {
+        let arts = render_text(include_str!("../../tests/fixtures/safe.yaml"));
+        let envoy = &arts.egress_proxy;
+        assert!(
+            envoy.contains("envoyproxy/envoy:v1.40.2")
+                || arts.docker_compose.contains("envoyproxy/envoy:v1.40.2"),
+            "compose must pin envoy v1.40.2"
+        );
+        assert!(
+            envoy.contains("name: envoy.filters.http.upstream_rbac"),
+            "inject clusters must deny on the selected upstream address"
+        );
+        assert!(envoy.contains("name: envoy.filters.http.upstream_codec"));
+        for prefix in [
+            "0.0.0.0",
+            "10.0.0.0",
+            "100.64.0.0",
+            "127.0.0.0",
+            "169.254.0.0",
+            "172.16.0.0",
+            "192.168.0.0",
+            "224.0.0.0",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "fc00::",
+            "fe80::",
+            "ff00::",
+        ] {
+            assert!(
+                envoy.contains(&format!("address_prefix: \"{prefix}\"")),
+                "missing deny prefix {prefix}"
+            );
+        }
+        let connect = envoy
+            .split("name: inject_0")
+            .next()
+            .expect("connect clusters precede inject");
+        assert!(
+            !connect.contains("envoy.filters.http.upstream_rbac"),
+            "CONNECT clusters stay TCP and must not grow an HTTP upstream filter"
+        );
+        assert!(
+            envoy.contains("DNS gap: CONNECT passthrough does not check the resolved address"),
+            "generated envoy must say which path can still reach a private address"
+        );
+        let design = include_str!("../../docs/agent-harness-cli-design.md");
+        assert!(
+            design.contains("未対応: CONNECT素通しは解決済みIPを検査しない"),
+            "design doc must disclose the CONNECT DNS gap"
+        );
+        assert!(
+            design.contains("Happy Eyeballs"),
+            "design doc must disclose the additional-address gap on Envoy 1.40.2"
+        );
+        assert!(!design.contains("proxy方式（CONNECT素通し、分割、TLS終端）は未決"));
+    }
 }

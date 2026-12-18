@@ -21,7 +21,7 @@ pub(crate) const INJECT_PORT: u16 = 10_001;
 /// Agent-home directory for Codex. Not the project directory.
 pub(crate) const CODEX_HOME: &str = "/kekkai/codex";
 
-/// CA bundle inside `envoyproxy/envoy:v1.31.5` (Ubuntu-based image).
+/// CA bundle inside `envoyproxy/envoy:v1.40.2` (checked in that image).
 pub(crate) const UPSTREAM_CA: &str = "/etc/ssl/certs/ca-certificates.crt";
 
 /// Where the proxy reads the real credential from.
