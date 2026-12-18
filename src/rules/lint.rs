@@ -1654,6 +1654,32 @@ pub(super) fn w020_claude_direct_egress(input: Input<'_>) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// W022: approvals are required, but the audit declaration does not record them.
+pub(super) fn w022_approval_audit_missing(input: Input<'_>) -> Vec<Diagnostic> {
+    use crate::manifest::model::{ApprovalDefault, AuditInclude};
+    if input.manifest.approvals.default == ApprovalDefault::Disabled {
+        return Vec::new();
+    }
+    let records_approvals = input
+        .manifest
+        .observability
+        .as_ref()
+        .and_then(|obs| obs.audit.as_ref())
+        .is_some_and(|audit| audit.include.contains(&AuditInclude::Approvals));
+    if records_approvals {
+        return Vec::new();
+    }
+    vec![Diagnostic::new(
+        RuleId::ApprovalAuditMissing,
+        FieldPath::root()
+            .field("observability")
+            .field("audit")
+            .field("include"),
+        "承認が有効ですが、observability.audit.include に approvals がありません。誰が何を承認したかが残りません。",
+        "observability.audit.sink と include: [approvals] を宣言してください。",
+    )]
+}
+
 /// FIX-012: W010 - DNS resolution is open.
 pub(super) fn w010_dns_open(input: Input<'_>) -> Vec<Diagnostic> {
     use crate::manifest::model::Dns;

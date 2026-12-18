@@ -26,8 +26,9 @@ struct PolicyDocument<'a> {
     identity: Option<IdentityPolicy<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<ContextPolicy<'a>>,
+    approval_record: ApprovalRecordPolicy,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    hooks: Vec<&'a str>,
+    hooks: Vec<HookPolicy>,
 }
 
 #[derive(Serialize)]
@@ -87,7 +88,50 @@ struct CredentialToolMapping<'a> {
     tools: Vec<&'a str>,
 }
 
-fn hook_names(manifest: &Manifest<Draft>) -> Vec<&str> {
+#[derive(Serialize)]
+struct HookPolicy {
+    program: String,
+    args_sha256: String,
+}
+
+#[derive(Serialize)]
+struct ApprovalRecordPolicy {
+    effect_binding: EffectBindingPolicy,
+    required_fields: &'static [&'static str],
+    arguments: &'static str,
+    runtime: &'static str,
+}
+
+#[derive(Serialize)]
+struct EffectBindingPolicy {
+    canonical_json: &'static str,
+    hash: &'static str,
+    fields: &'static [&'static str],
+}
+
+fn approval_record_policy() -> ApprovalRecordPolicy {
+    ApprovalRecordPolicy {
+        effect_binding: EffectBindingPolicy {
+            canonical_json: "object keys are sorted recursively; array order is kept",
+            hash: "sha256",
+            fields: &["tool", "destination", "args"],
+        },
+        required_fields: &[
+            "approval_id",
+            "effect_hash",
+            "approver",
+            "decision",
+            "decided_at",
+            "deadline",
+            "execution_id",
+            "execution_result",
+        ],
+        arguments: "hash",
+        runtime: "kekkai approval_record state machine; an approval is not executable until this machine grants it, and it can be used once",
+    }
+}
+
+fn hook_policies(manifest: &Manifest<Draft>) -> Vec<HookPolicy> {
     let Some(hooks) = &manifest.hooks else {
         return Vec::new();
     };
@@ -95,7 +139,20 @@ fn hook_names(manifest: &Manifest<Draft>) -> Vec<&str> {
         .pre_tool_call
         .iter()
         .chain(hooks.post_tool_call.iter())
-        .map(|argv| argv.program.as_str())
+        .map(|argv| {
+            let args = serde_json::Value::Array(
+                argv.args
+                    .iter()
+                    .map(|arg| serde_json::Value::String(arg.as_str().to_owned()))
+                    .collect(),
+            );
+            HookPolicy {
+                program: argv.program.as_str().to_owned(),
+                args_sha256: crate::approval_record::sha256_hex(
+                    crate::approval_record::canonical_json(&args).as_bytes(),
+                ),
+            }
+        })
         .collect()
 }
 
@@ -201,7 +258,7 @@ pub(super) fn render(manifest: &Manifest<Draft>) -> String {
 
     let observability = manifest.observability.as_ref().map(observability_policy);
     let doc = PolicyDocument {
-        schema_version: 1,
+        schema_version: 2,
         tools,
         limits,
         egress,
@@ -237,12 +294,13 @@ pub(super) fn render(manifest: &Manifest<Draft>) -> String {
             untrusted_write: context.memory.untrusted_write.as_str(),
             on_rollback: context.session_state.on_rollback.as_str(),
         }),
-        hooks: hook_names(manifest),
+        approval_record: approval_record_policy(),
+        hooks: hook_policies(manifest),
     };
     // Stable key order via serde_json::to_string then we rely on struct field order.
     let mut text = match serde_json::to_string_pretty(&doc) {
         Ok(text) => text,
-        Err(_) => "{\"schema_version\":1,\"tools\":[],\"limits\":{}}".to_owned(),
+        Err(_) => "{\"schema_version\":2,\"tools\":[],\"limits\":{}}".to_owned(),
     };
     if !text.ends_with('\n') {
         text.push('\n');

@@ -101,6 +101,11 @@ exit: 1
             on_behalf_of: team:platform
           を追加してください。
 
+  [HARNESS-W022] 承認の記録先が宣言されていません
+    場所: observability.audit.include (harness.yaml)
+    理由: 承認が有効ですが、observability.audit.include に approvals がありません。誰が何を承認したかが残りません。
+    修正: observability.audit.sink と include: [approvals] を宣言してください。
+
 検査したルール:
   合格  [HARNESS-E001] 検査内容: toolの権限がruntimeの宣言を超えています
   検出  [HARNESS-E002] 検査内容: irreversibleなtoolに承認ゲートがありません（1件）
@@ -141,5 +146,6 @@ exit: 1
   合格  [HARNESS-W018] 検査内容: トレース出力が無効です
   検出  [HARNESS-W019] 検査内容: identityが宣言されていません（1件）
   合格  [HARNESS-W020] 検査内容: Claude Code の直接通信先が egress 許可リストにありません
+  検出  [HARNESS-W022] 検査内容: 承認の記録先が宣言されていません（1件）
 
-validate失敗: エラー 10、警告 7。
+validate失敗: エラー 10、警告 8。

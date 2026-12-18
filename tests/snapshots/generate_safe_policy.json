@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "tools": [
     {
       "name": "doc-search",
@@ -59,5 +59,28 @@
     "persistence": "session",
     "untrusted_write": "deny",
     "on_rollback": "keep"
+  },
+  "approval_record": {
+    "effect_binding": {
+      "canonical_json": "object keys are sorted recursively; array order is kept",
+      "hash": "sha256",
+      "fields": [
+        "tool",
+        "destination",
+        "args"
+      ]
+    },
+    "required_fields": [
+      "approval_id",
+      "effect_hash",
+      "approver",
+      "decision",
+      "decided_at",
+      "deadline",
+      "execution_id",
+      "execution_result"
+    ],
+    "arguments": "hash",
+    "runtime": "kekkai approval_record state machine; an approval is not executable until this machine grants it, and it can be used once"
   }
 }
