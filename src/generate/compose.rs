@@ -102,7 +102,7 @@ services:
       NO_PROXY: localhost,127.0.0.1
 {agent_env_extras}
   egress-proxy:
-    image: envoyproxy/envoy:v1.31.5
+    image: envoyproxy/envoy:v1.40.2
     container_name: kekkai-{name}-egress
     user: \"65532:65532\"
     read_only: true

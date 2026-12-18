@@ -21,7 +21,25 @@ pub(crate) const INJECT_PORT: u16 = 10_001;
 /// Agent-home directory for Codex. Not the project directory.
 pub(crate) const CODEX_HOME: &str = "/kekkai/codex";
 
-/// CA bundle inside `envoyproxy/envoy:v1.31.5` (Ubuntu-based image).
+/// CA bundle inside `envoyproxy/envoy:v1.40.2` (checked in that image).
+///
+/// Headers removed on every inject route before the declared header is
+/// written. `cookie` is included because a session cookie is a credential.
+/// A preset whose declared header is `cookie` still injects: removal runs
+/// first, then `OVERWRITE_IF_EXISTS_OR_ADD` writes the proxy value. Callers
+/// cannot shrink this list.
+pub(crate) const CREDENTIAL_HEADERS_TO_REMOVE: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "x-goog-api-key",
+    "x-api-token",
+    "api-token",
+    "x-auth-token",
+    "auth-token",
+    "proxy-authorization",
+    "cookie",
+];
 pub(crate) const UPSTREAM_CA: &str = "/etc/ssl/certs/ca-certificates.crt";
 
 /// Where the proxy reads the real credential from.
@@ -135,8 +153,11 @@ fn resolve(
         spec.format.prefix(),
         spec.format.suffix()
     );
-    let mut remove_headers = vec!["authorization".to_owned()];
-    if spec.header != "authorization" {
+    let mut remove_headers: Vec<String> = CREDENTIAL_HEADERS_TO_REMOVE
+        .iter()
+        .map(|header| (*header).to_owned())
+        .collect();
+    if !remove_headers.iter().any(|header| header == &spec.header) {
         remove_headers.push(spec.header.clone());
     }
     Some(InjectRoute {

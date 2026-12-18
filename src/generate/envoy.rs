@@ -5,17 +5,46 @@
 //! the caller's credential headers and writes the value from the proxy
 //! process environment. Credential values are not embedded.
 //!
-//! CONNECT termination follows Envoy 1.31
+//! CONNECT termination follows Envoy 1.40
 //! `configs/terminate_http1_connect.yaml`: listener `upgrade_configs` enables
 //! CONNECT, and the route `connect_config` ends it instead of proxying the
-//! CONNECT request upstream.
-//! <https://www.envoyproxy.io/docs/envoy/v1.31.5/intro/arch_overview/http/upgrades>
+//! CONNECT request upstream. That path is raw TCP, so it does not run the
+//! inject listener's upstream HTTP filter.
+//! <https://www.envoyproxy.io/docs/envoy/v1.40.2/intro/arch_overview/http/upgrades>
+//!
+//! Inject clusters deny special-purpose answers with the upstream RBAC
+//! filter, which runs after host selection and before the upstream
+//! connection.
+//! <https://www.envoyproxy.io/docs/envoy/v1.40.2/configuration/http/http_filters/upstream_rbac_filter>
 
 use std::fmt::Write as _;
 
 use crate::manifest::model::{Draft, Manifest};
 
 use super::preset::{self, InjectRoute};
+
+/// Shown in every generated Envoy file. CONNECT is not covered by upstream RBAC.
+const DNS_GAP_COMMENT: &str = "\
+# DNS gap: CONNECT passthrough does not check the resolved address, so an allowlisted hostname that resolves to a loopback, private, link-local, metadata, CGNAT, multicast, or broadcast address is still connected. The inject listener denies those addresses on the selected upstream address before connecting. Envoy 1.40.2 does not apply that deny to an additional Happy Eyeballs address (https://github.com/envoyproxy/envoy/issues/48779).\n";
+
+/// Prefixes refused on the inject path. CGNAT is included because
+/// `100.100.100.200` is inside `100.64.0.0/10`.
+const DENY_PREFIXES: &[(&str, u32)] = &[
+    ("0.0.0.0", 8),
+    ("10.0.0.0", 8),
+    ("100.64.0.0", 10),
+    ("127.0.0.0", 8),
+    ("169.254.0.0", 16),
+    ("172.16.0.0", 12),
+    ("192.168.0.0", 16),
+    ("224.0.0.0", 4),
+    ("255.255.255.255", 32),
+    ("::", 128),
+    ("::1", 128),
+    ("fc00::", 7),
+    ("fe80::", 10),
+    ("ff00::", 8),
+];
 
 pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
     let routes = preset::inject_routes(manifest);
@@ -27,6 +56,7 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
     }
     format!(
         "{header}\
+{DNS_GAP_COMMENT}\
 admin:
   address:
     socket_address:
@@ -135,39 +165,11 @@ fn inject_listener(routes: &[InjectRoute], clusters: &mut String) -> String {
     if routes.is_empty() {
         return String::new();
     }
+    let options = inject_upstream_options();
     let mut route_yaml = String::new();
     for (index, route) in routes.iter().enumerate() {
         let cluster = format!("inject_{index}");
-        let _ = write!(
-            clusters,
-            "  - name: {cluster}
-    connect_timeout: 5s
-    type: LOGICAL_DNS
-    dns_lookup_family: V4_ONLY
-    lb_policy: ROUND_ROBIN
-    transport_socket:
-      name: envoy.transport_sockets.tls
-      typed_config:
-        \"@type\": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
-        sni: {host}
-        common_tls_context:
-          validation_context:
-            trusted_ca:
-              filename: {ca}
-    load_assignment:
-      cluster_name: {cluster}
-      endpoints:
-        - lb_endpoints:
-            - endpoint:
-                address:
-                  socket_address:
-                    address: {host}
-                    port_value: {upstream_port}
-",
-            host = route.upstream_host,
-            ca = preset::UPSTREAM_CA,
-            upstream_port = route.upstream_port,
-        );
+        push_inject_cluster(clusters, &cluster, &options, route);
         let mut remove = String::new();
         for header in &route.remove_headers {
             let _ = writeln!(remove, "                            - {header}");
@@ -230,5 +232,79 @@ fn inject_listener(routes: &[InjectRoute], clusters: &mut String) -> String {
                       \"@type\": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
 ",
         port = preset::INJECT_PORT,
+    )
+}
+
+fn push_inject_cluster(clusters: &mut String, cluster: &str, options: &str, route: &InjectRoute) {
+    let _ = write!(
+        clusters,
+        "  - name: {cluster}
+    connect_timeout: 5s
+    type: LOGICAL_DNS
+    dns_lookup_family: V4_ONLY
+    lb_policy: ROUND_ROBIN
+{options}    transport_socket:
+      name: envoy.transport_sockets.tls
+      typed_config:
+        \"@type\": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+        sni: {host}
+        common_tls_context:
+          validation_context:
+            trusted_ca:
+              filename: {ca}
+    load_assignment:
+      cluster_name: {cluster}
+      endpoints:
+        - lb_endpoints:
+            - endpoint:
+                address:
+                  socket_address:
+                    address: {host}
+                    port_value: {upstream_port}
+",
+        host = route.upstream_host,
+        ca = preset::UPSTREAM_CA,
+        upstream_port = route.upstream_port,
+    );
+}
+
+/// Upstream HTTP options for an inject cluster. Official shape:
+/// <https://www.envoyproxy.io/docs/envoy/v1.40.2/configuration/http/http_filters/upstream_rbac_filter>
+fn inject_upstream_options() -> String {
+    let mut permissions = String::new();
+    for (prefix, len) in DENY_PREFIXES {
+        let _ = write!(
+            permissions,
+            "                      - matcher:
+                          name: envoy.rbac.matchers.upstream_ip_port
+                          typed_config:
+                            \"@type\": type.googleapis.com/envoy.extensions.rbac.matchers.upstream_ip_port.v3.UpstreamIpPortMatcher
+                            upstream_ip:
+                              address_prefix: \"{prefix}\"
+                              prefix_len: {len}
+"
+        );
+    }
+    format!(
+        "    typed_extension_protocol_options:
+      envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+        \"@type\": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+        explicit_http_config:
+          http_protocol_options: {{}}
+        http_filters:
+          - name: envoy.filters.http.upstream_rbac
+            typed_config:
+              \"@type\": type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+              rules:
+                action: DENY
+                policies:
+                  deny-special-purpose:
+                    permissions:
+{permissions}                    principals:
+                      - any: true
+          - name: envoy.filters.http.upstream_codec
+            typed_config:
+              \"@type\": type.googleapis.com/envoy.extensions.filters.http.upstream_codec.v3.UpstreamCodec
+"
     )
 }
