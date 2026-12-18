@@ -377,6 +377,7 @@ fn maybe_write_out(
                 added: caps_to_strings(&capability_diff.added),
                 removed: caps_to_strings(&capability_diff.removed),
                 tool_identity: identity_out(capability_diff),
+                model_identity: model_identity_out(capability_diff),
             },
             boundary_check,
             checks: findings
@@ -712,6 +713,7 @@ fn write_plan_log(
                 .map(str::to_owned)
                 .collect(),
             tool_identity: identity_out(diff),
+            model_identity: model_identity_out(diff),
         },
     };
     let bytes = serde_json::to_vec_pretty(&record).map_err(io::Error::other)?;
@@ -756,6 +758,8 @@ struct CapabilityDiffOut {
     removed: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tool_identity: Vec<ToolIdentityOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_identity: Option<ModelIdentityOut>,
 }
 
 #[derive(Serialize)]
@@ -763,6 +767,19 @@ struct ToolIdentityOut {
     name: String,
     from: String,
     to: String,
+}
+
+#[derive(Serialize)]
+struct ModelIdentityOut {
+    from: String,
+    to: String,
+}
+
+fn model_identity_out(diff: &CapabilityDiff) -> Option<ModelIdentityOut> {
+    diff.model_identity.as_ref().map(|change| ModelIdentityOut {
+        from: change.from.clone(),
+        to: change.to.clone(),
+    })
 }
 
 fn identity_out(diff: &CapabilityDiff) -> Vec<ToolIdentityOut> {
