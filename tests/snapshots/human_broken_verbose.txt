@@ -117,5 +117,6 @@ exit: 1
   合格  [HARNESS-W015] 検査内容: egressに重複したホストがあります
   合格  [HARNESS-W016] 検査内容: コスト上限が極端に小さい値です
   合格  [HARNESS-W017] 検査内容: toolのversionもdigestもありません
+  合格  [HARNESS-W018] 検査内容: トレース出力が無効です
 
 validate失敗: エラー 8、警告 6。

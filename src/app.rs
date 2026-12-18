@@ -127,10 +127,11 @@ fn dispatch(cli: &Cli, options: Options, context: &Context) -> (Rendered, Exit) 
             };
             (rendered, report.exit())
         }
-        Command::Status => {
+        Command::Status { detailed_exitcode } => {
             let report = status::run(
                 &status::Options {
                     file: cli.global.file.clone(),
+                    detailed_exitcode: *detailed_exitcode,
                 },
                 &context.cwd,
             );

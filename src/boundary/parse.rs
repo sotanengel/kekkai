@@ -47,6 +47,10 @@ fn decode(root: &Node) -> Result<Boundary, SchemaError> {
         Some(node) => decode_limits(node, &path.field("limits"))?,
         None => BoundaryLimits::default(),
     };
+    let traces_allow_formats = match find(entries, "observability") {
+        Some(node) => decode_trace_formats(node, &path.field("observability"))?,
+        None => Vec::new(),
+    };
 
     Ok(Boundary {
         name,
@@ -55,7 +59,22 @@ fn decode(root: &Node) -> Result<Boundary, SchemaError> {
         deny,
         conditions,
         limits,
+        traces_allow_formats,
     })
+}
+
+fn decode_trace_formats(node: &Node, path: &FieldPath) -> Result<Vec<String>, SchemaError> {
+    let Value::Mapping(entries) = &node.value else {
+        return Err(SchemaError::new(
+            SchemaErrorKind::TypeMismatch,
+            path.clone(),
+            Some(node.location),
+            "observability はマッピングで書いてください。",
+            "observability:\n  traces:\n    allow_formats: [otel, jsonl]",
+        ));
+    };
+    let (traces_path, traces) = mapping_field(entries, "traces", path)?;
+    string_list(traces, "allow_formats", &traces_path)
 }
 
 fn require_header(entries: &[crate::manifest::yaml::Entry]) -> Result<(), SchemaError> {

@@ -371,7 +371,35 @@ pub(super) fn e004(input: Input<'_>) -> Vec<Diagnostic> {
             ));
         }
     }
+    if let Some(obs) = &m.observability
+        && let Some(host) = observability_egress_host(&obs.traces)
+        && !declared.iter().any(|item| item == &host)
+    {
+        out.push(Diagnostic::new(
+            RuleId::UndeclaredEgress,
+            FieldPath::root()
+                .field("observability")
+                .field("traces")
+                .field("host"),
+            format!(
+                "observability.traces のホスト {host} が runtime.network.egress にありません。"
+            ),
+            format!("runtime.network.egress に host: {host} を追加してください。"),
+        ));
+    }
     out
+}
+
+fn observability_egress_host(traces: &crate::manifest::model::Traces) -> Option<String> {
+    if let Some(host) = &traces.host {
+        let normalized = normalize_host(host.as_str());
+        return (!normalized.is_empty()).then_some(normalized);
+    }
+    traces
+        .endpoint
+        .as_ref()
+        .and_then(|endpoint| url_host(endpoint.as_str()))
+        .map(|host| normalize_host(&host))
 }
 
 fn url_host(url: &str) -> Option<String> {
@@ -1531,6 +1559,26 @@ pub(super) fn w017_tool_identity_unpinned(input: Input<'_>) -> Vec<Diagnostic> {
         ));
     }
     out
+}
+
+/// W018: explicit `traces.format: none`.
+pub(super) fn w018_traces_disabled(input: Input<'_>) -> Vec<Diagnostic> {
+    use crate::manifest::model::TraceFormat;
+    let Some(obs) = &input.manifest.observability else {
+        return Vec::new();
+    };
+    if obs.traces.format != TraceFormat::None {
+        return Vec::new();
+    }
+    vec![Diagnostic::new(
+        RuleId::TracesDisabled,
+        FieldPath::root()
+            .field("observability")
+            .field("traces")
+            .field("format"),
+        "observability.traces.format が none です。実行時のtraceが残りません。",
+        "format: otel または jsonl を検討してください。boundaryで none を禁止できます。",
+    )]
 }
 
 /// FIX-027: W015 - Duplicate egress hosts.

@@ -18,6 +18,8 @@ pub struct Boundary {
     pub conditions: Conditions,
     /// Numeric ceilings for the candidate's limits.
     pub limits: BoundaryLimits,
+    /// Allowed `observability.traces.format` values. Empty means unrestricted.
+    pub traces_allow_formats: Vec<String>,
 }
 
 /// Conditions that constrain combinations of capabilities.

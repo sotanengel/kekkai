@@ -34,6 +34,7 @@ pub fn check(
 
     counterexamples.extend(condition_violations(manifest, boundary));
     counterexamples.extend(limit_violations(manifest, boundary));
+    counterexamples.extend(trace_format_violations(manifest, boundary));
 
     CheckOutcome { counterexamples }
 }
@@ -214,6 +215,31 @@ fn limit_violations(manifest: &Manifest<Draft>, boundary: &Boundary) -> Vec<Coun
         }
     }
     out
+}
+
+fn trace_format_violations(manifest: &Manifest<Draft>, boundary: &Boundary) -> Vec<Counterexample> {
+    if boundary.traces_allow_formats.is_empty() {
+        return Vec::new();
+    }
+    let Some(obs) = &manifest.observability else {
+        return Vec::new();
+    };
+    let format = obs.traces.format.as_str();
+    if boundary
+        .traces_allow_formats
+        .iter()
+        .any(|allowed| allowed == format)
+    {
+        return Vec::new();
+    }
+    vec![Counterexample {
+        kind: "observability".to_owned(),
+        detail: format!("traces.format:{format}"),
+        path: "observability.traces.format".to_owned(),
+        fix: format!(
+            "traces.format {format} は boundary の allow_formats にありません。otel または jsonl にしてください。"
+        ),
+    }]
 }
 
 #[cfg(test)]

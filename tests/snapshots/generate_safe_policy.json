@@ -7,7 +7,8 @@
       "approval_required": false,
       "network": "none",
       "filesystem": "read-only",
-      "input_trust": "trusted"
+      "input_trust": "trusted",
+      "credentials": []
     },
     {
       "name": "slack-draft",
@@ -15,7 +16,10 @@
       "approval_required": true,
       "network": "egress-declared",
       "filesystem": "none",
-      "input_trust": "trusted"
+      "input_trust": "trusted",
+      "credentials": [
+        "slack-bot-token"
+      ]
     }
   ],
   "limits": {
@@ -41,5 +45,10 @@
       ]
     }
   ],
-  "approvals_default": "required-for-irreversible"
+  "approvals_default": "required-for-irreversible",
+  "approvers": [
+    "team:platform"
+  ],
+  "approval_timeout": "1d",
+  "model_credential": "anthropic-api-key"
 }
