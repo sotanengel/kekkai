@@ -98,6 +98,14 @@ static_resources:
                           request_headers_to_remove:
                             - authorization
                             - x-api-key
+                            - api-key
+                            - x-goog-api-key
+                            - x-api-token
+                            - api-token
+                            - x-auth-token
+                            - auth-token
+                            - proxy-authorization
+                            - cookie
                           request_headers_to_add:
                             - header:
                                 key: x-api-key

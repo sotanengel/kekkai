@@ -623,4 +623,15 @@ limits:
         );
         assert!(!design.contains("proxy方式（CONNECT素通し、分割、TLS終端）は未決"));
     }
+
+    #[test]
+    fn inject_routes_strip_known_credential_headers() {
+        let arts = render_text(include_str!("../../tests/fixtures/safe.yaml"));
+        for header in super::preset::CREDENTIAL_HEADERS_TO_REMOVE {
+            assert!(
+                arts.egress_proxy.contains(&format!("- {header}\n")),
+                "missing stripped header {header}"
+            );
+        }
+    }
 }

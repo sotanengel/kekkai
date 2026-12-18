@@ -392,6 +392,7 @@ impl ProxyRun {
         let mut command = self.compose();
         command
             .env("ANTHROPIC_API_KEY", REAL_SECRET)
+            .env("OPENAI_API_KEY", REAL_SECRET)
             .args(["up", "-d", "--quiet-pull"])
             .args(services);
         let up = command.output().expect("docker compose up");
@@ -508,6 +509,10 @@ fn insert_before_networks(compose: &str, service: &str) -> String {
 }
 
 fn retarget_inject_to_http_mock(envoy: &str) -> String {
+    retarget_upstream(envoy, "api.anthropic.com")
+}
+
+fn retarget_upstream(envoy: &str, host: &str) -> String {
     let mut out = String::new();
     let mut skip = false;
     for line in envoy.lines() {
@@ -525,8 +530,24 @@ fn retarget_inject_to_http_mock(envoy: &str) -> String {
         out.push_str(line);
         out.push('\n');
     }
-    out.replace("address: api.anthropic.com", "address: header-mock")
+    out.replace(&format!("address: {host}"), "address: header-mock")
         .replace("port_value: 443", "port_value: 8080")
+}
+
+const HEADER_ECHO: &str = "server {\n  listen 8080;\n  location / {\n    default_type text/plain;\n    return 200 \"key=$http_x_api_key\\nauth=$http_authorization\\napi=$http_api_key\\nctype=$http_content_type\\nver=$http_anthropic_version\\ncookie=$http_cookie\\n\";\n  }\n}\n";
+
+fn header_echo_service() -> String {
+    r"
+  header-mock:
+    image: nginx:1.27-alpine
+    networks:
+      external:
+        aliases:
+          - header-mock
+    volumes:
+      - ./nginx-echo.conf:/etc/nginx/conf.d/default.conf:ro
+"
+    .to_owned()
 }
 
 #[test]
@@ -1152,5 +1173,112 @@ fn connect_private_resolution_reaches_upstream_and_is_disclosed() {
     let hit = fs::read_to_string(run.dir.join("hit/connect")).unwrap_or_default();
     panic!(
         "CONNECT to a private resolution was expected to reach the mock and stay disclosed. hit={hit:?} curl={last}"
+    );
+}
+
+fn start_header_echo(name: &str, manifest: &str, upstream: &str) -> ProxyRun {
+    let parsed = parse_manifest(manifest).unwrap();
+    let arts = generate::artifacts(
+        &parsed.manifest,
+        manifest,
+        ManifestHash::of(manifest.as_bytes()),
+        Path::new("/project"),
+    );
+    let envoy = retarget_upstream(&arts.egress_proxy, upstream);
+    let run = ProxyRun::start(name, manifest, Some(&envoy), &header_echo_service());
+    fs::write(run.dir.join("nginx-echo.conf"), HEADER_ECHO).unwrap();
+    run.up(&["egress-proxy", "header-mock"]);
+    run
+}
+
+#[test]
+#[ignore = "needs a normal Docker daemon; CI job docker-runtime runs this"]
+fn claude_strips_caller_credentials_and_keeps_ordinary_headers() {
+    let manifest = proxy_manifest(
+        "claudehdr",
+        r"credentials:
+  - name: anthropic-api-key
+    source: env
+    env: ANTHROPIC_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: claude-code
+",
+    );
+    let run = start_header_echo("claudehdr", &manifest, "api.anthropic.com");
+    let body = run.curl(&[
+        "-sS",
+        "-H",
+        &format!("Authorization: Bearer {DUMMY_SECRET}"),
+        "-H",
+        &format!("api-key: {DUMMY_SECRET}"),
+        "-H",
+        &format!("X-Api-Key: {DUMMY_SECRET}"),
+        "-H",
+        &format!("X-Api-Key: {DUMMY_SECRET}"),
+        "-H",
+        "content-type: application/json",
+        "-H",
+        "anthropic-version: 2023-06-01",
+        "-d",
+        "{}",
+        "http://egress-proxy:10001/anthropic/v1/messages",
+    ]);
+    assert!(
+        body.contains(&format!("key={REAL_SECRET}")),
+        "declared header must be the proxy value, got {body}"
+    );
+    assert!(
+        body.lines().any(|line| line == "auth=") && body.lines().any(|line| line == "api="),
+        "caller authorization and api-key must be removed, got {body}"
+    );
+    assert!(
+        !body.contains(DUMMY_SECRET),
+        "caller secrets and mixed-case duplicates must not arrive, got {body}"
+    );
+    assert!(
+        body.contains("ctype=application/json") && body.contains("ver=2023-06-01"),
+        "ordinary headers must still arrive, got {body}"
+    );
+}
+
+#[test]
+#[ignore = "needs a normal Docker daemon; CI job docker-runtime runs this"]
+fn codex_strips_caller_api_key_and_injects_bearer() {
+    let manifest = proxy_manifest(
+        "codexhdr",
+        r"credentials:
+  - name: openai-key
+    source: env
+    env: OPENAI_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: codex
+",
+    );
+    let run = start_header_echo("codexhdr", &manifest, "api.openai.com");
+    let body = run.curl(&[
+        "-sS",
+        "-H",
+        &format!("x-api-key: {DUMMY_SECRET}"),
+        "-H",
+        &format!("X-Api-Key: {DUMMY_SECRET}"),
+        "-H",
+        "content-type: application/json",
+        "-d",
+        "{}",
+        "http://egress-proxy:10001/openai/v1/responses",
+    ]);
+    assert!(
+        body.contains(&format!("auth=Bearer {REAL_SECRET}")),
+        "codex authorization must be the proxy value, got {body}"
+    );
+    assert!(
+        body.lines().any(|line| line == "key="),
+        "caller x-api-key must be removed on a codex route, got {body}"
+    );
+    assert!(
+        !body.contains(DUMMY_SECRET) && body.contains("ctype=application/json"),
+        "ordinary content-type stays and the caller key does not, got {body}"
     );
 }
