@@ -271,7 +271,7 @@ pub fn run_with_backend(
     findings.extend(boundary_findings);
     // Backend drift (live environment)
     let mut drift = match backend.status(&manifest_dir) {
-        Actual::NotApplied | Actual::InSync => Vec::new(),
+        Actual::NotApplied | Actual::FileOnly | Actual::InSync => Vec::new(),
         Actual::Drift { notes } => notes,
     };
     // FIX-007: Add artifact file drift detection

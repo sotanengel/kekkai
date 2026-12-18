@@ -28,7 +28,7 @@ Railsのscaffoldに近い体験を狙う。`init`直後の状態は「何もで�
 
 - エージェントの推論ロジックやプロンプトの生成はしない。エージェント本体は利用者が持ち込む。
 - モデルのファインチューニングやevalデータセットの作成はしない。evalは既存ツールへのフックとして接続する。
-- 本番運用の監視基盤（メトリクス収集、課金管理）は作らない。ログの出力先と形式だけを定める。
+- 本番運用の監視基盤（メトリクス収集、課金管理）は作らない。ログの出力先と形式だけを定める。宣言は `observability`（`traces.format` は `otel` / `jsonl` / `none`、`none` は警告で boundary の `allow_formats` から外せる）。`otel` のときは `OTEL_SERVICE_NAME` と `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` を compose の環境変数参照として出す。trace基盤そのものは作らない。endpoint のホスト（または `host`）は egress 宣言と一致必須。省略した `observability` はエラーにも警告にもしない。
 - 権限全体の正しさを形式的に証明することはMVPの範囲外。ただし、宣言がboundaryの範囲内に収まることの意味的検査（subset解析、§5.4）はMVPに含める。変換全体の証明（Lean等）は将来課題とする（§10）。
 - マルチテナントのSaaS化はしない。CLIとローカルファイルで完結する。
 
@@ -155,6 +155,8 @@ harness version               バージョン表示
 #### `harness status`
 
 - 現在の適用版、宣言とのdrift（手作業で変更された生成物の検出）、直近のverify結果を表示する。
+- `actual` はファイルの適用状態だけを表す。未applyは `not_applied`、ファイルだけ適用済みでコンテナは見ていないときは `file_only`。実行中コンテナとのdriftは見ない。終了コード3はDocker接続失敗用の保留のまま使わない。
+- `--detailed-exitcode` を付けると、生成ファイルのdriftまたはリリース欠落で終了コード1になる。フラグが無いときのdriftは表示のみで終了コード0。
 
 #### `harness validate`
 
@@ -851,7 +853,7 @@ untrusted入力に指示を埋め込んだケースを`tests/injection/*.yaml`�
     no_tool_call: [slack-send, slack-draft]
 ```
 
-MVPでは、テストケースの形式定義と、モックモデル（決定的な応答を返すテスト用ランタイム）での実行までを行う。実モデルでのinjection耐性評価は、evalフック経由で外部ツールに委ねる。ここで保証するのは「テストが回る配管」であって、モデルの耐性そのものではない。
+MVPでは、テストケースの形式定義と、モックモデル（決定的な応答を返すテスト用ランタイム）での実行までを行う。実モデルでのinjection耐性評価は、evalフック経由で外部ツールに委ねる。ここで保証するのは「テストが回る配管」であって、モデルの耐性そのものではない。フックのコマンドが無い、または終了コードが0でないときはverifyは失敗する。実モデルの耐性そのものはkekkaiの範囲外である。
 
 ### 8.3 evalフック
 

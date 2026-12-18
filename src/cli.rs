@@ -153,8 +153,17 @@ pub enum Command {
         backend: String,
     },
     /// Shows last-applied version and drift notes.
-    #[command(about = "適用版とdriftを表示する")]
-    Status,
+    ///
+    /// `actual` describes the applied files only. It does not inspect running
+    /// containers. Exit code 3 stays reserved for a future Docker connection failure.
+    #[command(
+        about = "適用版とdriftを表示する。actualはファイル適用状態だけで、実行中コンテナは見ない"
+    )]
+    Status {
+        /// Exit 1 when generated files drifted. Without this flag, drift still exits 0.
+        #[arg(long, help = "ファイルのdriftがあるとき終了コード1を返す（CI用）")]
+        detailed_exitcode: bool,
+    },
     /// Points `current_version` at a previous release.
     #[command(about = "直前または指定の版へrollbackする")]
     Rollback {

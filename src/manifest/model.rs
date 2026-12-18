@@ -115,6 +115,8 @@ pub struct Manifest<P: Phase> {
     pub boundary: Option<BoundaryRef>,
     /// `waivers`; empty by default.
     pub waivers: Vec<Waiver>,
+    /// `observability`; absent means traces are not configured.
+    pub observability: Option<Observability>,
 }
 
 /// `metadata`.
@@ -682,8 +684,84 @@ impl Manifest<Draft> {
             verification: self.verification.clone(),
             boundary: self.boundary.clone(),
             waivers: self.waivers.clone(),
+            observability: self.observability.clone(),
         })
     }
+}
+
+keyword_enum! {
+    /// `observability.traces.format`.
+    pub enum TraceFormat {
+        /// OpenTelemetry. Emits OTLP environment variables only.
+        Otel => "otel",
+        /// Newline-delimited JSON. No exporter endpoint is required.
+        Jsonl => "jsonl",
+        /// Traces off. Warns, and a boundary may forbid it.
+        None => "none",
+    }
+}
+
+keyword_enum! {
+    /// One value of `observability.audit.include`.
+    pub enum AuditInclude {
+        /// Approval decisions.
+        Approvals => "approvals",
+        /// Tool calls.
+        ToolCalls => "tool-calls",
+        /// Egress denials.
+        EgressDenied => "egress-denied",
+    }
+}
+
+keyword_enum! {
+    /// `observability.cost.report`.
+    pub enum CostReport {
+        /// One figure per task, for limit enforcement checks.
+        PerTask => "per-task",
+    }
+}
+
+/// Where traces, audit records, and cost figures are declared to go.
+/// kekkai does not run a tracing backend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Observability {
+    /// Trace export declaration.
+    pub traces: Traces,
+    /// Audit sink. Absent when unset.
+    pub audit: Option<Audit>,
+    /// Cost report granularity. Absent when unset.
+    pub cost: Option<Cost>,
+    /// Name of the runtime that enforces `policy.json`. Absent when unset.
+    pub enforcement_runtime: Option<Text>,
+}
+
+/// `observability.traces`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Traces {
+    /// `otel`, `jsonl`, or `none`.
+    pub format: TraceFormat,
+    /// Exporter URL or `${env:NAME}`. Required for `otel`.
+    pub endpoint: Option<Text>,
+    /// Host that `endpoint` reaches, when the URL is not literal.
+    pub host: Option<Text>,
+    /// How long traces are kept.
+    pub retention: Option<crate::manifest::values::Duration>,
+}
+
+/// `observability.audit`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Audit {
+    /// Directory that receives the records.
+    pub sink: Text,
+    /// Which events to record.
+    pub include: Vec<AuditInclude>,
+}
+
+/// `observability.cost`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cost {
+    /// Report granularity.
+    pub report: CostReport,
 }
 
 impl Tool<Draft> {

@@ -482,6 +482,7 @@ pub fn status(report: &crate::commands::status::Report, options: Options) -> Ren
         } => {
             let actual_str = match actual {
                 Actual::NotApplied => "not_applied",
+                Actual::FileOnly => "file_only",
                 Actual::InSync => "in_sync",
                 Actual::Drift { .. } => "drift",
             };

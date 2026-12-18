@@ -138,7 +138,10 @@ pub fn status(report: &crate::commands::status::Report, options: Options) -> Ren
             let ver = version.map_or_else(|| "未適用".to_owned(), |v| format!("v{v}"));
             let hash = manifest_hash.as_deref().unwrap_or("-");
             let actual_line = match actual {
-                Actual::NotApplied => "actual: 未起動（ファイル適用のみ）".to_owned(),
+                Actual::NotApplied => "actual: 未適用".to_owned(),
+                Actual::FileOnly => {
+                    "actual: ファイル適用のみ（コンテナの実行状態は見ていない）".to_owned()
+                }
                 Actual::InSync => "actual: 同期".to_owned(),
                 Actual::Drift { notes } => format!("actual: drift\n{}", notes.join("\n")),
             };

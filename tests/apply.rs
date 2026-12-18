@@ -68,6 +68,14 @@ fn init_apply_status_rollback_round_trip() {
         .success();
     let stdout = String::from_utf8_lossy(&status.get_output().stdout);
     assert!(stdout.contains("v1"), "{stdout}");
+    assert!(stdout.contains("ファイル適用のみ"), "{stdout}");
+    let json = kekkai()
+        .args(["status", "--format", "json"])
+        .current_dir(&dir)
+        .assert()
+        .success();
+    let body = String::from_utf8_lossy(&json.get_output().stdout);
+    assert!(body.contains("\"actual\":\"file_only\""), "{body}");
 
     // Second apply creates v2, then rollback creates v3 with v1's content (FIX-008).
     kekkai()

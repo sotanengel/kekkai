@@ -5,8 +5,10 @@ use std::path::Path;
 /// What the live environment looks like relative to the last applied release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actual {
-    /// Nothing has been applied yet, or the backend cannot see a running environment.
+    /// Nothing has been applied yet.
     NotApplied,
+    /// Files were applied. The live container state is not inspected.
+    FileOnly,
     /// The live environment matches the last applied release.
     InSync,
     /// The live environment differs from the last applied release (drift).

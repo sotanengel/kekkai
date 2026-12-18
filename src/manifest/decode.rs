@@ -78,6 +78,7 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
             "verification",
             "boundary",
             "waivers",
+            "observability",
         ],
     )?;
     f.take("apiVersion");
@@ -105,6 +106,10 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
     )?;
     let boundary = f.take("boundary").map(|b| boundary(&b)).transpose()?;
     let waivers = optional_list(f.take("waivers"), waiver)?;
+    let observability = f
+        .take("observability")
+        .map(|node| observability(&node))
+        .transpose()?;
     f.finish()?;
 
     Ok(Manifest {
@@ -118,7 +123,87 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
         verification,
         boundary,
         waivers,
+        observability,
     })
+}
+
+fn observability(field: &Field<'_>) -> Result<crate::manifest::model::Observability, SchemaError> {
+    use crate::manifest::model::Observability;
+    let mut f = Fields::of(field, &["traces", "audit", "cost", "enforcement"])?;
+    let traces = traces(&f.require(
+        "traces",
+        "traces:\n  format: otel\n  host: otel.example.com",
+    )?)?;
+    let audit = f.take("audit").map(|node| audit(&node)).transpose()?;
+    let cost = f.take("cost").map(|node| cost(&node)).transpose()?;
+    let enforcement_runtime = match f.take("enforcement") {
+        Some(node) => {
+            let mut inner = Fields::of(&node, &["runtime"])?;
+            let runtime = nonempty_text(
+                &inner.require("runtime", "runtime: kekkai-policy")?,
+                "kekkai-policy",
+            )?;
+            inner.finish()?;
+            Some(runtime)
+        }
+        None => None,
+    };
+    f.finish()?;
+    Ok(Observability {
+        traces,
+        audit,
+        cost,
+        enforcement_runtime,
+    })
+}
+
+fn traces(field: &Field<'_>) -> Result<crate::manifest::model::Traces, SchemaError> {
+    use crate::manifest::model::{TraceFormat, Traces};
+    let mut f = Fields::of(field, &["format", "endpoint", "host", "retention"])?;
+    let format: TraceFormat = keyword(&f.require("format", "format: otel")?)?;
+    let endpoint = f
+        .take("endpoint")
+        .map(|node| nonempty_text(&node, "https://otel.example.com:4318"))
+        .transpose()?;
+    let host = f
+        .take("host")
+        .map(|node| nonempty_text(&node, "otel.example.com"))
+        .transpose()?;
+    let retention = f
+        .take("retention")
+        .map(|node| parsed(&node, "90d", crate::manifest::values::Duration::parse))
+        .transpose()?;
+    if format == TraceFormat::Otel && endpoint.is_none() {
+        return Err(f.missing(
+            "endpoint",
+            "traces.format が otel のとき endpoint は必須です。".to_owned(),
+            "endpoint: \"${env:OTEL_EXPORTER_OTLP_ENDPOINT}\" のように書いてください。".to_owned(),
+        ));
+    }
+    f.finish()?;
+    Ok(Traces {
+        format,
+        endpoint,
+        host,
+        retention,
+    })
+}
+
+fn audit(field: &Field<'_>) -> Result<crate::manifest::model::Audit, SchemaError> {
+    use crate::manifest::model::{Audit, AuditInclude};
+    let mut f = Fields::of(field, &["sink", "include"])?;
+    let sink = nonempty_text(&f.require("sink", "sink: ./audit/")?, "./audit/")?;
+    let include = optional_list(f.take("include"), keyword::<AuditInclude>)?;
+    f.finish()?;
+    Ok(Audit { sink, include })
+}
+
+fn cost(field: &Field<'_>) -> Result<crate::manifest::model::Cost, SchemaError> {
+    use crate::manifest::model::{Cost, CostReport};
+    let mut f = Fields::of(field, &["report"])?;
+    let report: CostReport = keyword(&f.require("report", "report: per-task")?)?;
+    f.finish()?;
+    Ok(Cost { report })
 }
 
 /// Checks `apiVersion` and `kind` before anything else, so that a manifest

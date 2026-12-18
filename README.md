@@ -157,6 +157,12 @@ eval command.
 - **Runtime enforcement**: kekkai generates artifacts and validates manifests,
   but does not currently run containers or enforce limits at runtime. The
   generated `policy.json` and other artifacts are inputs to a runtime harness.
+  `status` reports whether files were applied (`file_only`). It does not
+  inspect running containers. `--detailed-exitcode` makes file drift exit 1;
+  without the flag, drift still exits 0. Exit code 3 remains reserved.
+- **Injection tests**: the built-in injection suite is a deterministic mock.
+  It does not measure a real model's resistance. That evaluation stays with
+  `verification.eval.command`. If the hook command is missing, verify fails.
 - **Network isolation**: Egress rules are declarations; actual network
   enforcement depends on the runtime environment (Docker network policies,
   Envoy sidecar, etc.).

@@ -101,6 +101,8 @@ pub enum RuleId {
     CostLimitTooLow,
     /// W017: a tool has neither version nor digest.
     ToolIdentityUnpinned,
+    /// W018: traces are explicitly disabled.
+    TracesDisabled,
 }
 
 impl RuleId {
@@ -139,6 +141,7 @@ impl RuleId {
         Self::DuplicateEgress,
         Self::CostLimitTooLow,
         Self::ToolIdentityUnpinned,
+        Self::TracesDisabled,
     ];
 
     /// The ID without the prefix, such as `E008`.
@@ -178,6 +181,7 @@ impl RuleId {
             Self::DuplicateEgress => "W015",
             Self::CostLimitTooLow => "W016",
             Self::ToolIdentityUnpinned => "W017",
+            Self::TracesDisabled => "W018",
         }
     }
 
@@ -201,7 +205,8 @@ impl RuleId {
             | Self::TimeoutMismatch
             | Self::DuplicateEgress
             | Self::CostLimitTooLow
-            | Self::ToolIdentityUnpinned => Severity::Warning,
+            | Self::ToolIdentityUnpinned
+            | Self::TracesDisabled => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -249,6 +254,7 @@ impl RuleId {
             Self::DuplicateEgress => "egressに重複したホストがあります",
             Self::CostLimitTooLow => "コスト上限が極端に小さい値です",
             Self::ToolIdentityUnpinned => "toolのversionもdigestもありません",
+            Self::TracesDisabled => "トレース出力が無効です",
         }
     }
 
@@ -337,7 +343,7 @@ mod tests {
         let codes: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.code()).collect();
         let expected: Vec<String> = (1..=16)
             .map(|n| format!("E{n:03}"))
-            .chain((1..=17).map(|n| format!("W{n:03}")))
+            .chain((1..=18).map(|n| format!("W{n:03}")))
             .collect();
         assert_eq!(codes, expected);
         assert_eq!(codes.iter().collect::<HashSet<_>>().len(), codes.len());

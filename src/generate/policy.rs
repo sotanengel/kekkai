@@ -15,6 +15,13 @@ struct PolicyDocument<'a> {
     egress: Vec<EgressPolicy<'a>>,
     credential_tools: Vec<CredentialToolMapping<'a>>,
     approvals_default: &'a str,
+    approvers: Vec<&'a str>,
+    approval_timeout: String,
+    model_credential: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enforcement_runtime: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observability: Option<ObservabilityPolicy<'a>>,
 }
 
 #[derive(Serialize)]
@@ -26,6 +33,7 @@ struct ToolPolicy<'a> {
     filesystem: &'a str,
     // FIX-018: Include input_trust for injection detection
     input_trust: &'a str,
+    credentials: Vec<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -42,6 +50,16 @@ struct EgressPolicy<'a> {
     port: u16,
 }
 
+#[derive(Serialize)]
+struct ObservabilityPolicy<'a> {
+    traces_format: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    traces_host: Option<&'a str>,
+    audit_include: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_report: Option<&'a str>,
+}
+
 /// FIX-018: Credential to tool mapping.
 #[derive(Serialize)]
 struct CredentialToolMapping<'a> {
@@ -49,6 +67,31 @@ struct CredentialToolMapping<'a> {
     tools: Vec<&'a str>,
 }
 
+fn observability_policy(obs: &crate::manifest::model::Observability) -> ObservabilityPolicy<'_> {
+    ObservabilityPolicy {
+        traces_format: obs.traces.format.as_str(),
+        traces_host: obs
+            .traces
+            .host
+            .as_ref()
+            .map(crate::manifest::interpolation::Text::as_str),
+        audit_include: obs
+            .audit
+            .as_ref()
+            .map(|audit| {
+                audit
+                    .include
+                    .iter()
+                    .copied()
+                    .map(crate::manifest::model::AuditInclude::as_str)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        cost_report: obs.cost.as_ref().map(|cost| cost.report.as_str()),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // Field-by-field projection of the manifest into policy.json.
 pub(super) fn render(manifest: &Manifest<Draft>) -> String {
     let tools: Vec<ToolPolicy<'_>> = manifest
         .tools
@@ -63,6 +106,11 @@ pub(super) fn render(manifest: &Manifest<Draft>) -> String {
                 InputTrust::Trusted => "trusted",
                 InputTrust::Untrusted => "untrusted",
             },
+            credentials: tool
+                .credentials
+                .iter()
+                .map(crate::manifest::values::Name::as_str)
+                .collect(),
         })
         .collect();
     let limits = LimitsPolicy {
@@ -119,6 +167,7 @@ pub(super) fn render(manifest: &Manifest<Draft>) -> String {
         ApprovalDefault::Disabled => "none",
     };
 
+    let observability = manifest.observability.as_ref().map(observability_policy);
     let doc = PolicyDocument {
         schema_version: 1,
         tools,
@@ -126,6 +175,24 @@ pub(super) fn render(manifest: &Manifest<Draft>) -> String {
         egress,
         credential_tools,
         approvals_default,
+        approvers: manifest
+            .approvals
+            .approvers
+            .iter()
+            .map(crate::manifest::interpolation::Text::as_str)
+            .collect(),
+        approval_timeout: manifest.approvals.timeout.to_string(),
+        model_credential: manifest
+            .model
+            .credential
+            .as_ref()
+            .map(crate::manifest::values::Name::as_str),
+        enforcement_runtime: manifest
+            .observability
+            .as_ref()
+            .and_then(|obs| obs.enforcement_runtime.as_ref())
+            .map(crate::manifest::interpolation::Text::as_str),
+        observability,
     };
     // Stable key order via serde_json::to_string then we rely on struct field order.
     let mut text = match serde_json::to_string_pretty(&doc) {

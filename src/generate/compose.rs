@@ -40,7 +40,7 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Pa
         "      - internal\n"
     };
 
-    let agent_env_extras = agent_credential_environment(manifest);
+    let agent_env_extras = agent_environment(manifest);
     let proxy_environment = egress_proxy_environment(manifest);
     let networks_block = if has_egress {
         "networks:
@@ -136,6 +136,46 @@ fn normalize_path(path: &Path) -> PathBuf {
         PathBuf::from(".")
     } else {
         out
+    }
+}
+
+fn agent_environment(manifest: &Manifest<Draft>) -> String {
+    format!(
+        "{}{}",
+        agent_credential_environment(manifest),
+        observability_environment(manifest)
+    )
+}
+
+fn observability_environment(manifest: &Manifest<Draft>) -> String {
+    use crate::manifest::model::TraceFormat;
+    let Some(obs) = &manifest.observability else {
+        return String::new();
+    };
+    if obs.traces.format != TraceFormat::Otel {
+        return String::new();
+    }
+    let mut out = format!("      OTEL_SERVICE_NAME: {}\n", manifest.metadata.name);
+    if let Some(endpoint) = &obs.traces.endpoint {
+        let value = compose_endpoint_value(endpoint.as_str());
+        let _ = writeln!(
+            out,
+            "      OTEL_EXPORTER_OTLP_ENDPOINT: {value}\n      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: {value}"
+        );
+    }
+    out
+}
+
+/// Turns `${env:NAME}` into a Compose interpolation. Literal URLs are copied.
+/// Credential values are not accepted here; this is an endpoint declaration.
+fn compose_endpoint_value(endpoint: &str) -> String {
+    if let Some(name) = endpoint
+        .strip_prefix("${env:")
+        .and_then(|rest| rest.strip_suffix('}'))
+    {
+        format!("${{{name}}}")
+    } else {
+        endpoint.to_owned()
     }
 }
 

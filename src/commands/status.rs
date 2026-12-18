@@ -14,6 +14,8 @@ use crate::state::{self, DriftStatus, StateError};
 pub struct Options {
     /// Manifest path override.
     pub file: Option<PathBuf>,
+    /// Exit 1 when artifact drift is detected. Check errors still exit 1.
+    pub detailed_exitcode: bool,
 }
 
 /// Status outcome.
@@ -43,6 +45,8 @@ pub struct Report {
     pub file: Option<PathBuf>,
     /// Result.
     pub outcome: Outcome,
+    /// Whether drift should fail the command.
+    pub detailed_exitcode: bool,
 }
 
 impl Report {
@@ -50,6 +54,11 @@ impl Report {
     #[must_use]
     pub fn exit(&self) -> Exit {
         match &self.outcome {
+            Outcome::Ready { drift_status, .. }
+                if self.detailed_exitcode && drift_is_failure(drift_status) =>
+            {
+                Exit::Failure
+            }
             Outcome::Ready { .. } => Exit::Success,
             Outcome::Unloadable(_) | Outcome::BadState(_) => Exit::Usage,
         }
@@ -65,6 +74,7 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
             return Report {
                 file: options.file.clone(),
                 outcome: Outcome::Unloadable(err),
+                detailed_exitcode: options.detailed_exitcode,
             };
         }
     };
@@ -82,11 +92,18 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
             return Report {
                 file: Some(shown),
                 outcome: Outcome::BadState(err),
+                detailed_exitcode: options.detailed_exitcode,
             };
         }
     };
     let backend = backend::Unapplied;
-    let actual = backend.status(&manifest_dir);
+    let probed = backend.status(&manifest_dir);
+    let actual = match (&state, probed) {
+        (Some(state), backend::Actual::NotApplied) if state.current().is_some() => {
+            backend::Actual::FileOnly
+        }
+        (_, other) => other,
+    };
     let (version, manifest_hash, drift_status) =
         match state.as_ref().and_then(state::State::current) {
             Some(release) => (
@@ -104,5 +121,13 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
             actual,
             drift_status,
         },
+        detailed_exitcode: options.detailed_exitcode,
     }
+}
+
+fn drift_is_failure(status: &DriftStatus) -> bool {
+    matches!(
+        status,
+        DriftStatus::Drifted { .. } | DriftStatus::ReleaseMissing { .. }
+    )
 }

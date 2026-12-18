@@ -184,6 +184,11 @@ pub const RULES: &[Rule] = &[
         stage: Stage::Lint,
         check: lint::w017_tool_identity_unpinned,
     },
+    Rule {
+        id: RuleId::TracesDisabled,
+        stage: Stage::Lint,
+        check: lint::w018_traces_disabled,
+    },
 ];
 
 /// The distinct rules [`check`] runs, in ID order.
@@ -221,6 +226,7 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::DuplicateEgress,
     RuleId::CostLimitTooLow,
     RuleId::ToolIdentityUnpinned,
+    RuleId::TracesDisabled,
 ];
 
 /// Result of running every rule and applying waivers.
@@ -401,6 +407,72 @@ limits:
         assert!(
             !ids.contains(&RuleId::UndeclaredEgress),
             "uppercase host must not be E004, got {ids:?}"
+        );
+    }
+
+    #[test]
+    fn traces_none_warns_and_undeclared_host_is_e004() {
+        let none = r"apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: obs
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+observability:
+  traces:
+    format: none
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+        let parsed = parse_manifest(none).unwrap();
+        let result = check(&parsed.manifest);
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|d| d.rule == RuleId::TracesDisabled)
+        );
+        assert!(!error_ids(none).contains(&RuleId::UndeclaredEgress));
+
+        let missing = r"apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: obs
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    egress:
+      - host: api.example.com
+        port: 443
+        purpose: model-api
+observability:
+  traces:
+    format: otel
+    endpoint: https://otel.example.com:4318
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+        assert!(
+            error_ids(missing).contains(&RuleId::UndeclaredEgress),
+            "otel host must be declared as egress"
         );
     }
 
