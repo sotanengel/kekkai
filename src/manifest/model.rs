@@ -117,6 +117,12 @@ pub struct Manifest<P: Phase> {
     pub waivers: Vec<Waiver>,
     /// `observability`; absent means traces are not configured.
     pub observability: Option<Observability>,
+    /// `context`; absent means memory is not declared.
+    pub context: Option<Context>,
+    /// `identity`; absent warns.
+    pub identity: Option<Identity>,
+    /// `hooks`; absent means no hooks.
+    pub hooks: Option<Hooks>,
 }
 
 /// `metadata`.
@@ -685,8 +691,94 @@ impl Manifest<Draft> {
             boundary: self.boundary.clone(),
             waivers: self.waivers.clone(),
             observability: self.observability.clone(),
+            context: self.context.clone(),
+            identity: self.identity.clone(),
+            hooks: self.hooks.clone(),
         })
     }
+}
+
+keyword_enum! {
+    /// `context.memory.persistence`.
+    pub enum Persistence {
+        /// Nothing is kept.
+        None => "none",
+        /// Kept for the session, then dropped.
+        Session => "session",
+        /// Kept across sessions. Requires `retention`.
+        Persistent => "persistent",
+    }
+}
+
+keyword_enum! {
+    /// `context.memory.untrusted_write`.
+    pub enum UntrustedWrite {
+        /// Untrusted input must not be written into memory.
+        Deny => "deny",
+        /// Untrusted input may be written. Checked like E007.
+        Allow => "allow",
+    }
+}
+
+keyword_enum! {
+    /// `context.session_state.on_rollback`.
+    pub enum OnRollback {
+        /// Leave workspace and memory as they are.
+        Keep => "keep",
+        /// A runtime may snapshot them. kekkai does not snapshot.
+        Snapshot => "snapshot",
+        /// A runtime may discard them. kekkai does not delete user data.
+        Discard => "discard",
+    }
+}
+
+/// Persistence and rollback declarations. No memory implementation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Context {
+    /// Memory boundary.
+    pub memory: MemoryBoundary,
+    /// Session state boundary.
+    pub session_state: SessionState,
+}
+
+/// `context.memory`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryBoundary {
+    /// How long memory lives.
+    pub persistence: Persistence,
+    /// Where persistent memory is stored.
+    pub path: Option<Text>,
+    /// Required when persistence is `persistent`.
+    pub retention: Option<crate::manifest::values::Duration>,
+    /// Whether untrusted input may be written.
+    pub untrusted_write: UntrustedWrite,
+}
+
+/// `context.session_state`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionState {
+    /// State directory.
+    pub path: Option<Text>,
+    /// What a runtime should do with workspace and memory on rollback.
+    pub on_rollback: OnRollback,
+}
+
+/// Who the agent acts as.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Identity {
+    /// Agent principal.
+    pub agent: Text,
+    /// Delegating principal. Absent when unset.
+    pub on_behalf_of: Option<Text>,
+}
+
+/// Hook command lists. kekkai checks them; it does not run them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hooks {
+    /// Commands run before a tool call. Non-zero exit means deny.
+    pub pre_tool_call: Vec<Argv>,
+    /// Commands run after a tool call.
+    pub post_tool_call: Vec<Argv>,
 }
 
 keyword_enum! {

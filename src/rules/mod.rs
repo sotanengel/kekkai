@@ -189,6 +189,11 @@ pub const RULES: &[Rule] = &[
         stage: Stage::Lint,
         check: lint::w018_traces_disabled,
     },
+    Rule {
+        id: RuleId::IdentityUndeclared,
+        stage: Stage::Lint,
+        check: lint::w019_identity_undeclared,
+    },
 ];
 
 /// The distinct rules [`check`] runs, in ID order.
@@ -227,6 +232,7 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::CostLimitTooLow,
     RuleId::ToolIdentityUnpinned,
     RuleId::TracesDisabled,
+    RuleId::IdentityUndeclared,
 ];
 
 /// Result of running every rule and applying waivers.

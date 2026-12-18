@@ -219,6 +219,8 @@ fn capability_diff(loaded: &Loaded) -> crate::capability::CapabilityDiff {
     if let Some(prev) = state::previous_manifest(&loaded.manifest_dir, loaded.previous.as_ref()) {
         diff.tool_identity =
             crate::capability::tool_identity_changes(&prev, &loaded.parsed.manifest);
+        diff.model_identity =
+            crate::capability::model_identity_change(&prev, &loaded.parsed.manifest);
     }
     diff
 }

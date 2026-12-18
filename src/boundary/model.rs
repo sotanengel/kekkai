@@ -20,6 +20,8 @@ pub struct Boundary {
     pub limits: BoundaryLimits,
     /// Allowed `observability.traces.format` values. Empty means unrestricted.
     pub traces_allow_formats: Vec<String>,
+    /// Highest allowed `context.memory.persistence` (`none`, `session`, or `persistent`).
+    pub max_persistence: Option<String>,
 }
 
 /// Conditions that constrain combinations of capabilities.

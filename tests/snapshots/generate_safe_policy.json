@@ -50,5 +50,14 @@
     "team:platform"
   ],
   "approval_timeout": "1d",
-  "model_credential": "anthropic-api-key"
+  "model_credential": "anthropic-api-key",
+  "identity": {
+    "agent": "agent:doc-summarizer",
+    "on_behalf_of": "team:platform"
+  },
+  "context": {
+    "persistence": "session",
+    "untrusted_write": "deny",
+    "on_rollback": "keep"
+  }
 }

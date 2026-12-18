@@ -664,6 +664,9 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
                 None => format!("適用版: （未適用） -> v{}（予定）\n\n", body.next_version),
             };
             text.push_str(&version_line);
+            if !quiet {
+                text.push_str("脅威範囲: shared-kernel。敵対的コードの escape は保証しない。\n\n");
+            }
 
             let structural: Vec<_> = body
                 .changes
@@ -771,7 +774,7 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
                     text.push_str(
                         "検証: 権限増分があるため、apply前に verify --suite injection が必要です\n\n",
                     );
-                } else if body.capability_diff.has_tool_identity_change() && succeeded {
+                } else if body.capability_diff.requires_policy_for_identity() && succeeded {
                     text.push_str(
                         "検証: tool実体の変更があるため、apply前に verify --suite policy が必要です\n\n",
                     );
@@ -836,7 +839,7 @@ mod tests {
         assert_eq!(out.stderr, "");
         assert_eq!(
             out.stdout,
-            "宣言: harness.yaml (sha256:6e6a419af81f...)\n\nvalidate成功: エラー 0、警告 0。\n"
+            "宣言: harness.yaml (sha256:2c93212353e9...)\n\nvalidate成功: エラー 0、警告 0。\n"
         );
     }
 
@@ -876,7 +879,7 @@ mod tests {
         assert!(err.contains("場所: limits (harness.yaml)"), "{err}");
         assert!(err.contains("理由: "), "{err}");
         assert!(err.contains("修正: "), "{err}");
-        assert!(err.contains("エラー 8、警告 6"), "{err}");
+        assert!(err.contains("エラー 8、警告 7"), "{err}");
         assert!(err.contains("[HARNESS-E005]"), "{err}");
         assert!(err.contains("[HARNESS-E006]"), "{err}");
         assert!(err.contains("[HARNESS-W008]"), "{err}");

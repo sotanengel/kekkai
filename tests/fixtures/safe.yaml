@@ -97,4 +97,15 @@ verification:
 boundary:
   ref: ./boundary.yaml       # §3.2.7。組織・チームの上限。planでsubset解析する
 
+identity:
+  agent: "agent:doc-summarizer"
+  on_behalf_of: "team:platform"
+
+context:
+  memory:
+    persistence: session
+    untrusted_write: deny
+  session_state:
+    on_rollback: keep
+
 waivers: []                  # §6.4。例外許可は理由と期限つきでここに書く

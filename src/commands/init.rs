@@ -209,6 +209,17 @@ approvals:
   approvers: ["team:platform"]
   timeout: 24h
 
+identity:
+  agent: "agent:{name}"
+  on_behalf_of: "team:platform"
+
+context:
+  memory:
+    persistence: session
+    untrusted_write: deny
+  session_state:
+    on_rollback: keep
+
 limits:
   cost:
     per_task_usd: 1.00

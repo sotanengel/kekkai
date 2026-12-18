@@ -140,6 +140,17 @@ pub struct CapabilityDiff {
     pub removed: Vec<Capability>,
     /// Same tool name, different version or digest. Not a permission change.
     pub tool_identity: Vec<ToolIdentityChange>,
+    /// Model provider or name changed. Not a permission change.
+    pub model_identity: Option<ModelIdentityChange>,
+}
+
+/// A model provider/name change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelIdentityChange {
+    /// Previous `provider:name`.
+    pub from: String,
+    /// Next `provider:name`.
+    pub to: String,
 }
 
 impl CapabilityDiff {
@@ -150,6 +161,7 @@ impl CapabilityDiff {
             added: next.difference(previous).cloned().collect(),
             removed: previous.difference(next).cloned().collect(),
             tool_identity: Vec::new(),
+            model_identity: None,
         }
     }
 
@@ -157,6 +169,12 @@ impl CapabilityDiff {
     #[must_use]
     pub fn has_tool_identity_change(&self) -> bool {
         !self.tool_identity.is_empty()
+    }
+
+    /// Whether a non-permission identity change requires policy verify.
+    #[must_use]
+    pub fn requires_policy_for_identity(&self) -> bool {
+        self.has_tool_identity_change() || self.model_identity.is_some()
     }
 }
 
@@ -186,6 +204,17 @@ pub fn tool_identity_changes(
         }
     }
     out
+}
+
+/// Compares `model.provider` and `model.name`.
+#[must_use]
+pub fn model_identity_change(
+    previous: &Manifest<Draft>,
+    next: &Manifest<Draft>,
+) -> Option<ModelIdentityChange> {
+    let from = format!("{}:{}", previous.model.provider, previous.model.name);
+    let to = format!("{}:{}", next.model.provider, next.model.name);
+    (from != to).then_some(ModelIdentityChange { from, to })
 }
 
 fn identity_label(tool: &Tool<Draft>) -> String {
