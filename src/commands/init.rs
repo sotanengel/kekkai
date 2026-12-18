@@ -232,6 +232,13 @@ verification:
   policy_tests: ./tests/policy/
   injection_tests: ./tests/injection/
 
+observability:
+  traces:
+    format: jsonl
+  audit:
+    sink: .harness/audit
+    include: [approvals, tool-calls, egress-denied]
+
 boundary:
   ref: ./boundary.yaml
 
@@ -349,6 +356,25 @@ mod tests {
         assert!(created.iter().any(|p| p == "harness.yaml"));
         assert!(created.iter().any(|p| p == "boundary.yaml"));
         assert!(dir.join("harness.yaml").is_file());
+        let text = std::fs::read_to_string(dir.join("harness.yaml")).unwrap();
+        let parsed = crate::manifest::parse_manifest(&text).unwrap();
+        let result = crate::rules::check(&parsed.manifest);
+        assert!(
+            !result
+                .findings
+                .iter()
+                .any(|finding| finding.rule == crate::diagnostic::RuleId::ObservabilityMissing),
+            "{:?}",
+            result.findings
+        );
+        assert!(
+            result
+                .findings
+                .iter()
+                .all(|finding| finding.severity == crate::diagnostic::Severity::Warning),
+            "{:?}",
+            result.findings
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -390,6 +416,9 @@ mod tests {
         // harness.yaml should be overwritten
         let content = std::fs::read_to_string(dir.join("harness.yaml")).unwrap();
         assert!(content.contains("apiVersion: harness/v1"));
+        assert!(content.contains("format: jsonl"));
+        assert!(content.contains("sink: .harness/audit"));
+        assert!(content.contains("include: [approvals, tool-calls, egress-denied]"));
 
         // state.json should be preserved
         let state = std::fs::read_to_string(state_dir.join("state.json")).unwrap();

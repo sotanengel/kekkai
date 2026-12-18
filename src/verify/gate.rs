@@ -129,11 +129,19 @@ struct PlanDiff {
     removed: Vec<String>,
     #[serde(default)]
     tool_identity: Vec<PlanToolIdentity>,
+    #[serde(default)]
+    model_identity: Option<PlanModelIdentity>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct PlanToolIdentity {
     name: String,
+    from: String,
+    to: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PlanModelIdentity {
     from: String,
     to: String,
 }
@@ -166,7 +174,12 @@ impl PlanForVerify {
                     to: change.to.clone(),
                 })
                 .collect(),
-            model_identity: None,
+            model_identity: self.capability_diff.model_identity.as_ref().map(|change| {
+                crate::capability::ModelIdentityChange {
+                    from: change.from.clone(),
+                    to: change.to.clone(),
+                }
+            }),
         }
     }
 }
@@ -228,6 +241,41 @@ mod tests {
         };
         assert_eq!(
             required_suites(&diff, true),
+            RequiredSuites {
+                policy: true,
+                injection: false,
+                eval: false
+            }
+        );
+    }
+
+    #[test]
+    fn model_change_requires_policy_not_injection() {
+        let diff = CapabilityDiff {
+            added: vec![],
+            removed: vec![],
+            tool_identity: vec![],
+            model_identity: Some(crate::capability::ModelIdentityChange {
+                from: "local:llama".to_owned(),
+                to: "anthropic:claude".to_owned(),
+            }),
+        };
+        assert!(!diff.has_permission_increase());
+        assert_eq!(
+            required_suites(&diff, true),
+            RequiredSuites {
+                policy: true,
+                injection: false,
+                eval: false
+            }
+        );
+        let parsed: PlanForVerify = serde_json::from_str(
+            r#"{"capability_diff":{"added":[],"removed":[],"model_identity":{"from":"local:llama","to":"anthropic:claude"}}}"#,
+        )
+        .unwrap();
+        let from_plan = parsed.capability_diff();
+        assert_eq!(
+            required_suites(&from_plan, true),
             RequiredSuites {
                 policy: true,
                 injection: false,

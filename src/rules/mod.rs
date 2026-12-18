@@ -215,6 +215,11 @@ pub const RULES: &[Rule] = &[
         check: lint::w020_claude_direct_egress,
     },
     Rule {
+        id: RuleId::ObservabilityMissing,
+        stage: Stage::Lint,
+        check: lint::w021_observability_missing,
+    },
+    Rule {
         id: RuleId::ApprovalAuditMissing,
         stage: Stage::Lint,
         check: lint::w022_approval_audit_missing,
@@ -262,6 +267,7 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::TracesDisabled,
     RuleId::IdentityUndeclared,
     RuleId::ClaudeDirectEgressMissing,
+    RuleId::ObservabilityMissing,
     RuleId::ApprovalAuditMissing,
 ];
 
@@ -655,6 +661,49 @@ limits:
                 .any(|d| d.rule == RuleId::ClaudeDirectEgressMissing),
             "{:?}",
             result.findings
+        );
+    }
+
+    #[test]
+    fn missing_observability_warns_w021_and_none_traces_still_warn() {
+        let parsed = parse_manifest(MINIMAL).unwrap();
+        let result = check(&parsed.manifest);
+        let warning = result
+            .findings
+            .iter()
+            .find(|finding| finding.rule == RuleId::ObservabilityMissing)
+            .expect("W021");
+        assert!(
+            warning.message.contains("残りません"),
+            "{}",
+            warning.message
+        );
+        assert!(warning.fix.contains("jsonl"), "{}", warning.fix);
+        let declared = format!(
+            "{MINIMAL}\nobservability:\n  traces:\n    format: jsonl\n  audit:\n    sink: .harness/audit\n    include: [approvals]\n"
+        );
+        let parsed = parse_manifest(&declared).unwrap();
+        let result = check(&parsed.manifest);
+        assert!(
+            !result
+                .findings
+                .iter()
+                .any(|finding| finding.rule == RuleId::ObservabilityMissing)
+        );
+        let none = format!("{MINIMAL}\nobservability:\n  traces:\n    format: none\n");
+        let parsed = parse_manifest(&none).unwrap();
+        let result = check(&parsed.manifest);
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.rule == RuleId::TracesDisabled)
+        );
+        assert!(
+            !result
+                .findings
+                .iter()
+                .any(|finding| finding.rule == RuleId::ObservabilityMissing)
         );
     }
 

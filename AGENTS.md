@@ -3,19 +3,32 @@
 kekkai is a vendor-neutral Rust CLI that generates a safe-by-default
 harnessed AI-agent environment from desired-state declarations
 (harness.yaml / boundary.yaml). Misconfigured permissions must fail at
-plan time. Baseline: commit `b9bff1b`, 294 tests passing.
+plan time.
 
-The detailed work plan is `kekkai-next-implementation.md` (Japanese,
-authoritative). Work one batch at a time (§5.1–§5.4) and, within a
-batch, close one item at a time: failing test first, then the fix,
-then green. Never batch several fixes and test only at the end.
+Baseline at commit `dc1eaf7`: 322 tests passing. That count is the
+baseline at that commit, not a live total. Do not reduce the number of
+tests. Add tests as behavior grows.
 
-## Hard rules
+If a work instruction is given for the session, follow it. If none is
+given, follow only the invariants in this file. Session instructions
+are not a file in the repository.
 
-- The proxy design (§4: CONNECT passthrough vs split vs TLS
-  termination) is undecided. Do not choose or implement it, and do
-  not touch FIX-101, until the owner decides. Compose unit conversion
-  (§2.1) is independent and may proceed.
+## Proxy
+
+The egress proxy is the split design, and it is decided:
+
+- General HTTPS is CONNECT passthrough. The proxy allows a host only
+  when `:authority` is an exact `host:443` match. Anything else is 403,
+  which must stay distinguishable from a connection failure.
+- APIs that need a credential are redirected to an internal reverse
+  proxy. The proxy overwrites the declared header and connects with TLS
+  to a fixed upstream. Claude Code uses a raw `x-api-key`. Codex uses
+  `authorization: Bearer`. A custom preset has no default header.
+- TLS termination and CA distribution are not part of the design.
+- FIX-101 (HTTPS to an allowed host did not connect) is fixed.
+
+## Invariants
+
 - Defaults stay on the safe side. Unknown declaration fields are
   errors, never silently ignored.
 - Credential values must never appear in generated artifacts. Every
@@ -27,6 +40,8 @@ then green. Never batch several fixes and test only at the end.
   alone.
 - Do not silently decide open design questions. State the decision
   and the reasoning separately, or stop and ask.
+- A hole that could not be closed must be reported as unsupported,
+  with the path and the condition. Do not leave it silent.
 
 ## Rust discipline
 
@@ -58,6 +73,9 @@ could not run (no normal Docker environment), report it as not run,
 never as passed. Existing tests must not be weakened or deleted to
 make a change pass; if a test itself is wrong, say so and why.
 
+Work one item at a time: a failing test, then the fix, then green.
+Do not batch several fixes and test only at the end.
+
 ## Report format (no omitted fields; write "none" where empty)
 
 - Batch / items done, each with its acceptance test name
@@ -66,6 +84,7 @@ make a change pass; if a test itself is wrong, say so and why.
 - New crates/APIs used and how their existence was verified
 - External specs checked, with URLs
 - Dummy-credential scan result over all generated files
-- Decisions made and their reasoning; open questions left undecided
+- Decisions made and their reasoning; questions left for a human
 - Items needing human review (proxy / credential / boundary / defaults)
+- Holes that remain open, reported as unsupported, with path and condition
 - What was not run or not verified, and why

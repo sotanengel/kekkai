@@ -1654,6 +1654,19 @@ pub(super) fn w020_claude_direct_egress(input: Input<'_>) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// W021: the declaration has no observability block.
+pub(super) fn w021_observability_missing(input: Input<'_>) -> Vec<Diagnostic> {
+    if input.manifest.observability.is_some() {
+        return Vec::new();
+    }
+    vec![Diagnostic::new(
+        RuleId::ObservabilityMissing,
+        FieldPath::root().field("observability"),
+        "observability がありません。trace も監査記録も残りません。",
+        "observability.traces.format: jsonl と observability.audit.sink: .harness/audit、include: [approvals, tool-calls, egress-denied] を宣言してください。",
+    )]
+}
+
 /// W022: approvals are required, but the audit declaration does not record them.
 pub(super) fn w022_approval_audit_missing(input: Input<'_>) -> Vec<Diagnostic> {
     use crate::manifest::model::{ApprovalDefault, AuditInclude};

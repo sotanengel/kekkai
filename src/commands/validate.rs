@@ -322,6 +322,7 @@ mod tests {
                     RuleId::CredentialInjectedAsEnv,
                     "credentials[1].inject".to_owned()
                 ),
+                (RuleId::ObservabilityMissing, "observability".to_owned()),
                 (
                     RuleId::ApprovalAuditMissing,
                     "observability.audit.include".to_owned()

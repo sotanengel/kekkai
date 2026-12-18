@@ -101,6 +101,11 @@ exit: 1
             on_behalf_of: team:platform
           を追加してください。
 
+  [HARNESS-W021] observabilityが宣言されていません
+    場所: observability (harness.yaml)
+    理由: observability がありません。trace も監査記録も残りません。
+    修正: observability.traces.format: jsonl と observability.audit.sink: .harness/audit、include: [approvals, tool-calls, egress-denied] を宣言してください。
+
   [HARNESS-W022] 承認の記録先が宣言されていません
     場所: observability.audit.include (harness.yaml)
     理由: 承認が有効ですが、observability.audit.include に approvals がありません。誰が何を承認したかが残りません。
@@ -146,6 +151,7 @@ exit: 1
   合格  [HARNESS-W018] 検査内容: トレース出力が無効です
   検出  [HARNESS-W019] 検査内容: identityが宣言されていません（1件）
   合格  [HARNESS-W020] 検査内容: Claude Code の直接通信先が egress 許可リストにありません
+  検出  [HARNESS-W021] 検査内容: observabilityが宣言されていません（1件）
   検出  [HARNESS-W022] 検査内容: 承認の記録先が宣言されていません（1件）
 
-validate失敗: エラー 10、警告 8。
+validate失敗: エラー 10、警告 9。

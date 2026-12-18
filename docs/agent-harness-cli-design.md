@@ -28,7 +28,7 @@ Railsのscaffoldに近い体験を狙う。`init`直後の状態は「何もで�
 
 - エージェントの推論ロジックやプロンプトの生成はしない。エージェント本体は利用者が持ち込む。
 - モデルのファインチューニングやevalデータセットの作成はしない。evalは既存ツールへのフックとして接続する。
-- 本番運用の監視基盤（メトリクス収集、課金管理）は作らない。ログの出力先と形式だけを定める。宣言は `observability`（`traces.format` は `otel` / `jsonl` / `none`、`none` は警告で boundary の `allow_formats` から外せる）。`otel` のときは `OTEL_SERVICE_NAME` と `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` を compose の環境変数参照として出す。trace基盤そのものは作らない。endpoint のホスト（または `host`）は egress 宣言と一致必須。省略した `observability` はエラーにも警告にもしない。
+- 本番運用の監視基盤（メトリクス収集、課金管理）は作らない。ログの出力先と形式だけを定める。宣言は `observability`（`traces.format` は `otel` / `jsonl` / `none`、`none` は警告で boundary の `allow_formats` から外せる）。`otel` のときは `OTEL_SERVICE_NAME` と `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` を compose の環境変数参照として出す。trace基盤そのものは作らない。endpoint のホスト（または `host`）は egress 宣言と一致必須。省略した `observability` はエラーにしない。`HARNESS-W021` で、trace と監査記録が残らないことと、`traces.format: jsonl` および `audit.sink` と `include` の宣言で消えることを警告する。
 - 権限全体の正しさを形式的に証明することはMVPの範囲外。ただし、宣言がboundaryの範囲内に収まることの意味的検査（subset解析、§5.4）はMVPに含める。変換全体の証明（Lean等）は将来課題とする（§10）。
 - マルチテナントのSaaS化はしない。CLIとローカルファイルで完結する。
 
@@ -867,7 +867,7 @@ MVPでは、テストケースの形式定義と、モックモデル（決定�
 
 - 権限増分があるplanに対しては、injectionテストとeval（`required_on_permission_increase: true`の場合）をapply前に必須とする。
 - 権限減少のみの変更では、policy unit testのみでよい。
-- 権限集合が同じでも、既存toolの`version`または`digest`が変わった場合はtool実体の変更として別分類し、apply前にpolicy suiteのverifyを必須とする。injectionは権限増分のときだけ必須のままとする。モデル（provider/name）の変更は権限増分に数えない。そのverify要否は別途決める。
+- 権限集合が同じでも、既存toolの`version`または`digest`が変わった場合はtool実体の変更として別分類し、apply前にpolicy suiteのverifyを必須とする。injectionは権限増分のときだけ必須のままとする。モデル（provider/name）の変更は権限増分に数えない。injection は必須にしない。apply 前の policy suite の verify は必須とする。`--against-plan` も同じ差分を読む。
 - 変更がない場合はverifyを省略できる。
 - verify結果は宣言ハッシュと紐づけて記録する。宣言が変われば結果は無効になる。
 

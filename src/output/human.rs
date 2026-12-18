@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(out.stderr, "");
         assert_eq!(
             out.stdout,
-            "宣言: harness.yaml (sha256:5ded81922949...)\n\n警告:\n  [HARNESS-W001] credentialを環境変数で注入しています\n    場所: credentials[slack-bot-token].inject (harness.yaml:75:5)\n    理由: credential slack-bot-token の inject が env です。プロセス環境から読めます。\n    修正: base URL を向け替えられる SDK なら preset 付きの inject: egress-proxy を使い、向け替えできないツールはこの警告を受け入れてください。\n\n  [HARNESS-W022] 承認の記録先が宣言されていません\n    場所: observability.audit.include (harness.yaml)\n    理由: 承認が有効ですが、observability.audit.include に approvals がありません。誰が何を承認したかが残りません。\n    修正: observability.audit.sink と include: [approvals] を宣言してください。\n\nvalidate成功: エラー 0、警告 2。\n"
+            "宣言: harness.yaml (sha256:5ded81922949...)\n\n警告:\n  [HARNESS-W001] credentialを環境変数で注入しています\n    場所: credentials[slack-bot-token].inject (harness.yaml:75:5)\n    理由: credential slack-bot-token の inject が env です。プロセス環境から読めます。\n    修正: base URL を向け替えられる SDK なら preset 付きの inject: egress-proxy を使い、向け替えできないツールはこの警告を受け入れてください。\n\n  [HARNESS-W021] observabilityが宣言されていません\n    場所: observability (harness.yaml)\n    理由: observability がありません。trace も監査記録も残りません。\n    修正: observability.traces.format: jsonl と observability.audit.sink: .harness/audit、include: [approvals, tool-calls, egress-denied] を宣言してください。\n\n  [HARNESS-W022] 承認の記録先が宣言されていません\n    場所: observability.audit.include (harness.yaml)\n    理由: 承認が有効ですが、observability.audit.include に approvals がありません。誰が何を承認したかが残りません。\n    修正: observability.audit.sink と include: [approvals] を宣言してください。\n\nvalidate成功: エラー 0、警告 3。\n"
         );
     }
 
@@ -879,7 +879,7 @@ mod tests {
         assert!(err.contains("場所: limits (harness.yaml)"), "{err}");
         assert!(err.contains("理由: "), "{err}");
         assert!(err.contains("修正: "), "{err}");
-        assert!(err.contains("エラー 10、警告 8"), "{err}");
+        assert!(err.contains("エラー 10、警告 9"), "{err}");
         assert!(err.contains("[HARNESS-W022]"), "{err}");
         assert!(err.contains("[HARNESS-E005]"), "{err}");
         assert!(err.contains("[HARNESS-E006]"), "{err}");
