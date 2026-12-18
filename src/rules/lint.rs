@@ -736,7 +736,7 @@ fn credential_warnings(m: &crate::manifest::model::Manifest<Draft>) -> Vec<Diagn
                     "credential {} の inject が env です。プロセス環境から読めます。",
                     cred.name
                 ),
-                "inject: egress-proxy を推奨します。",
+                "base URL を向け替えられる SDK なら preset 付きの inject: egress-proxy を使い、向け替えできないツールはこの警告を受け入れてください。",
             ));
         }
         if matches!(cred.lifetime, Lifetime::LongLived) {
@@ -1424,8 +1424,234 @@ pub(super) fn e016_private_ip_egress(input: Input<'_>) -> Vec<Diagnostic> {
             ));
         }
     }
+    for (i, preset) in input.manifest.proxy_presets.iter().enumerate() {
+        let host = preset.upstream.text().as_str();
+        if is_private_or_metadata_host(host) {
+            out.push(Diagnostic::new(
+                RuleId::PrivateIpEgress,
+                FieldPath::root()
+                    .field("proxy_presets")
+                    .index(i)
+                    .field("upstream"),
+                format!(
+                    "proxy_presets の upstream \"{host}\" はプライベート/ループバック/メタデータIPです。セキュリティリスクがあります。",
+                ),
+                "公開ホスト名を upstream に書くか、このプリセットを削除してください。",
+            ));
+        }
+    }
 
     out
+}
+
+/// E017: Gemini CLI rejects non-HTTPS base URLs except localhost.
+pub(super) fn e017_gemini_preset(input: Input<'_>) -> Vec<Diagnostic> {
+    use crate::manifest::model::PresetName;
+    let mut out = Vec::new();
+    for (index, cred) in input.manifest.credentials.iter().enumerate() {
+        if cred.preset != Some(PresetName::GeminiCli) {
+            continue;
+        }
+        out.push(Diagnostic::new(
+            RuleId::GeminiPresetUnsupported,
+            credential_preset_path(index),
+            format!(
+                "credential {} の preset が gemini-cli です。Gemini CLI は HTTPS 必須で、localhost 以外の HTTP を拒否するため、内部の egress-proxy へは向けられません。",
+                cred.name
+            ),
+            "inject: env にするか、preset を削除してください。内部HTTPへの向け替えは生成しません。",
+        ));
+    }
+    out
+}
+
+/// E018: egress-proxy injection must name a usable preset backed by an env var.
+pub(super) fn e018_egress_proxy_preset(input: Input<'_>) -> Vec<Diagnostic> {
+    use crate::manifest::model::PresetName;
+    let mut out = Vec::new();
+    let mut seen_placeholder = Vec::new();
+    let mut seen_base_url = Vec::new();
+    let mut seen_prefix = Vec::new();
+    for (index, cred) in input.manifest.credentials.iter().enumerate() {
+        if cred.inject != Inject::EgressProxy || cred.preset == Some(PresetName::GeminiCli) {
+            continue;
+        }
+        let Some(preset) = &cred.preset else {
+            out.push(Diagnostic::new(
+                RuleId::EgressProxyPresetInvalid,
+                credential_preset_path(index),
+                format!(
+                    "credential {} は inject: egress-proxy ですが preset がありません。ヘッダ形式の既定値はありません。",
+                    cred.name
+                ),
+                "preset: claude-code のように組み込み名を書くか、proxy_presets で独自APIを宣言してください。向け替えできない鍵は inject: env です。",
+            ));
+            continue;
+        };
+        if let PresetName::Custom(name) = preset
+            && !input
+                .manifest
+                .proxy_presets
+                .iter()
+                .any(|item| &item.name == name)
+        {
+            out.push(Diagnostic::new(
+                RuleId::EgressProxyPresetInvalid,
+                credential_preset_path(index),
+                format!(
+                    "credential {} の preset \"{name}\" は proxy_presets にありません。",
+                    cred.name
+                ),
+                "proxy_presets に同じ name を書くか、preset を組み込み名にしてください。",
+            ));
+            continue;
+        }
+        if !matches!(cred.source, CredentialSource::Env { .. }) {
+            out.push(Diagnostic::new(
+                RuleId::EgressProxyPresetInvalid,
+                FieldPath::root()
+                    .field("credentials")
+                    .index(index)
+                    .field("source"),
+                format!(
+                    "credential {} を proxy に注入するには source: env が必要です。",
+                    cred.name
+                ),
+                "source: env と env: 変数名を書いてください。file と vault-ref は注入値の取得元にしません。",
+            ));
+            continue;
+        }
+        if let Some(wiring) = inject_wiring(input.manifest, preset) {
+            if seen_placeholder.contains(&wiring.placeholder_env) {
+                out.push(Diagnostic::new(
+                    RuleId::EgressProxyPresetInvalid,
+                    credential_preset_path(index),
+                    format!(
+                        "placeholder の環境変数 {} が複数の注入先で使われています。",
+                        wiring.placeholder_env
+                    ),
+                    "credential ごとに別の placeholder_env を使うか、注入は1つにしてください。",
+                ));
+            }
+            seen_placeholder.push(wiring.placeholder_env);
+            if let Some(base) = wiring.base_url_env {
+                if seen_base_url.contains(&base) {
+                    out.push(Diagnostic::new(
+                        RuleId::EgressProxyPresetInvalid,
+                        credential_preset_path(index),
+                        format!("base URL の環境変数 {base} が複数の注入先で使われています。"),
+                        "base_url_env が重ならないようにしてください。",
+                    ));
+                }
+                seen_base_url.push(base);
+            }
+            if seen_prefix.contains(&wiring.path_prefix) {
+                out.push(Diagnostic::new(
+                    RuleId::EgressProxyPresetInvalid,
+                    credential_preset_path(index),
+                    format!(
+                        "注入経路 {} が複数の credential で使われています。",
+                        wiring.path_prefix
+                    ),
+                    "同じ preset の注入は1つの credential にしてください。",
+                ));
+            }
+            seen_prefix.push(wiring.path_prefix);
+        }
+    }
+    out
+}
+
+struct InjectWiring {
+    placeholder_env: String,
+    base_url_env: Option<String>,
+    path_prefix: String,
+}
+
+fn inject_wiring(
+    manifest: &crate::manifest::model::Manifest<Draft>,
+    preset: &crate::manifest::model::PresetName,
+) -> Option<InjectWiring> {
+    use crate::manifest::model::PresetName;
+    match preset {
+        PresetName::ClaudeCode => Some(InjectWiring {
+            placeholder_env: "ANTHROPIC_API_KEY".to_owned(),
+            base_url_env: Some("ANTHROPIC_BASE_URL".to_owned()),
+            path_prefix: "/anthropic".to_owned(),
+        }),
+        PresetName::Codex => Some(InjectWiring {
+            placeholder_env: "OPENAI_API_KEY".to_owned(),
+            base_url_env: None,
+            path_prefix: "/openai".to_owned(),
+        }),
+        PresetName::GeminiCli => None,
+        PresetName::Custom(name) => manifest
+            .proxy_presets
+            .iter()
+            .find(|item| &item.name == name)
+            .map(|item| InjectWiring {
+                placeholder_env: item.placeholder_env.as_str().to_owned(),
+                base_url_env: Some(item.base_url_env.as_str().to_owned()),
+                path_prefix: item.path_prefix.clone(),
+            }),
+    }
+}
+
+fn credential_preset_path(index: usize) -> FieldPath {
+    FieldPath::root()
+        .field("credentials")
+        .index(index)
+        .field("preset")
+}
+
+/// E019: the generated compose must not publish the proxy on the host.
+pub(super) fn e019_inject_port_published(input: Input<'_>) -> Vec<Diagnostic> {
+    let arts = crate::generate::artifacts(
+        input.manifest,
+        "",
+        crate::manifest::hash::ManifestHash::of(b""),
+        Path::new("."),
+    );
+    if crate::generate::proxy_publishes_host_port(&arts.docker_compose) {
+        vec![Diagnostic::new(
+            RuleId::InjectPortPublished,
+            FieldPath::root().field("runtime").field("network"),
+            "生成した compose が egress-proxy のポートをホストへ公開しています。注入ポート 10001 は内部ネットワークだけです。",
+            "egress-proxy から ports を削除してください。",
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+/// W020: Claude Code still dials api.anthropic.com for non-inference checks.
+pub(super) fn w020_claude_direct_egress(input: Input<'_>) -> Vec<Diagnostic> {
+    use crate::manifest::model::PresetName;
+    let allowed = input.manifest.runtime.network.egress.iter().any(|egress| {
+        normalize_host(egress.host.text().as_str()) == "api.anthropic.com"
+            && egress.port.get() == 443
+    });
+    if allowed {
+        return Vec::new();
+    }
+    input
+        .manifest
+        .credentials
+        .iter()
+        .enumerate()
+        .filter(|(_, cred)| cred.preset == Some(PresetName::ClaudeCode))
+        .map(|(index, cred)| {
+            Diagnostic::new(
+                RuleId::ClaudeDirectEgressMissing,
+                credential_preset_path(index),
+                format!(
+                    "credential {} は preset: claude-code ですが、egress に api.anthropic.com:443 がありません。推論以外の直接通信（fast mode や WebFetch）は CONNECT 許可が無いと失敗します。",
+                    cred.name
+                ),
+                "egress に host: api.anthropic.com と port: 443 を追加してください。",
+            )
+        })
+        .collect()
 }
 
 /// FIX-012: W010 - DNS resolution is open.

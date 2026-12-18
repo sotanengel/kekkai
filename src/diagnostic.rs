@@ -83,6 +83,12 @@ pub enum RuleId {
     ModelCredentialOnTool,
     /// E016: egress targets a private, loopback, or metadata IP.
     PrivateIpEgress,
+    /// E017: `gemini-cli` cannot be injected through internal HTTP.
+    GeminiPresetUnsupported,
+    /// E018: `inject: egress-proxy` has no usable preset.
+    EgressProxyPresetInvalid,
+    /// E019: the inject listener is published on the host.
+    InjectPortPublished,
     /// W009: a credential is unused or misused (network:none tool with API cred).
     UnusedOrMisusedCredential,
     /// W010: DNS resolution is open.
@@ -105,6 +111,8 @@ pub enum RuleId {
     TracesDisabled,
     /// W019: identity is not declared.
     IdentityUndeclared,
+    /// W020: Claude Code may call `api.anthropic.com` outside the inject route.
+    ClaudeDirectEgressMissing,
 }
 
 impl RuleId {
@@ -126,6 +134,9 @@ impl RuleId {
         Self::ExpiredWaiver,
         Self::ModelCredentialOnTool,
         Self::PrivateIpEgress,
+        Self::GeminiPresetUnsupported,
+        Self::EgressProxyPresetInvalid,
+        Self::InjectPortPublished,
         Self::CredentialInjectedAsEnv,
         Self::LongLivedCredential,
         Self::LatestImageTag,
@@ -145,6 +156,7 @@ impl RuleId {
         Self::ToolIdentityUnpinned,
         Self::TracesDisabled,
         Self::IdentityUndeclared,
+        Self::ClaudeDirectEgressMissing,
     ];
 
     /// The ID without the prefix, such as `E008`.
@@ -175,6 +187,9 @@ impl RuleId {
             Self::BoundaryNotConfigured => "W008",
             Self::ModelCredentialOnTool => "E015",
             Self::PrivateIpEgress => "E016",
+            Self::GeminiPresetUnsupported => "E017",
+            Self::EgressProxyPresetInvalid => "E018",
+            Self::InjectPortPublished => "E019",
             Self::UnusedOrMisusedCredential => "W009",
             Self::DnsOpen => "W010",
             Self::ApproversEmpty => "W011",
@@ -186,6 +201,7 @@ impl RuleId {
             Self::ToolIdentityUnpinned => "W017",
             Self::TracesDisabled => "W018",
             Self::IdentityUndeclared => "W019",
+            Self::ClaudeDirectEgressMissing => "W020",
         }
     }
 
@@ -211,7 +227,8 @@ impl RuleId {
             | Self::CostLimitTooLow
             | Self::ToolIdentityUnpinned
             | Self::TracesDisabled
-            | Self::IdentityUndeclared => Severity::Warning,
+            | Self::IdentityUndeclared
+            | Self::ClaudeDirectEgressMissing => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -250,6 +267,9 @@ impl RuleId {
             Self::PrivateIpEgress => {
                 "egressがプライベート/ループバック/メタデータIPを参照しています"
             }
+            Self::GeminiPresetUnsupported => "gemini-cli は内部HTTPへの注入に対応していません",
+            Self::EgressProxyPresetInvalid => "egress-proxy の preset が無い、または使えません",
+            Self::InjectPortPublished => "注入用ポートがホストに公開されています",
             Self::UnusedOrMisusedCredential => "credentialが未使用または不適切に使用されています",
             Self::DnsOpen => "DNS解決がopenです",
             Self::ApproversEmpty => "承認が必要ですがapproversが設定されていません",
@@ -261,6 +281,9 @@ impl RuleId {
             Self::ToolIdentityUnpinned => "toolのversionもdigestもありません",
             Self::TracesDisabled => "トレース出力が無効です",
             Self::IdentityUndeclared => "identityが宣言されていません",
+            Self::ClaudeDirectEgressMissing => {
+                "Claude Code の直接通信先が egress 許可リストにありません"
+            }
         }
     }
 
@@ -347,9 +370,9 @@ mod tests {
     #[test]
     fn every_rule_of_the_design_document_has_a_unique_id() {
         let codes: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.code()).collect();
-        let expected: Vec<String> = (1..=16)
+        let expected: Vec<String> = (1..=19)
             .map(|n| format!("E{n:03}"))
-            .chain((1..=19).map(|n| format!("W{n:03}")))
+            .chain((1..=20).map(|n| format!("W{n:03}")))
             .collect();
         assert_eq!(codes, expected);
         assert_eq!(codes.iter().collect::<HashSet<_>>().len(), codes.len());

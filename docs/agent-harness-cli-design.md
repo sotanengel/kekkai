@@ -268,13 +268,14 @@ credentials:
     scope: model-api
     lifetime: session        # session | short-lived | long-lived
     inject: egress-proxy     # egress-proxy | env | file
+    preset: claude-code      # claude-code | codex | gemini-cli | proxy_presets の名前
   - name: slack-bot-token
     source: env
     env: SLACK_BOT_TOKEN
     scope: "slack:chat:write:draft-only"
     lifetime: short-lived
     max_ttl: 1h
-    inject: egress-proxy
+    inject: env              # base URL を向け替えられない相手は env
 
 approvals:
   default: required-for-irreversible
@@ -386,6 +387,9 @@ waivers: []                  # §6.4。例外許可は理由と期限つきで�
 | `lifetime` | enum | — | `session` | `session` / `short-lived` / `long-lived`。`long-lived`は警告 |
 | `max_ttl` | duration | △ | — | `short-lived`時必須 |
 | `inject` | enum | — | `egress-proxy` | `egress-proxy` / `env` / `file`。`env`は警告（プロセス環境から読めるため） |
+| `preset` | string | △ | — | `inject: egress-proxy` のとき必須。`claude-code` / `codex` / `gemini-cli` または `proxy_presets` の名前。省略時の header 既定値は無い。`gemini-cli` は plan エラー |
+
+`proxy_presets` は独自 API 用。`name`, `header`, `format`（`{value}` を1つ含む）, `upstream`, `port`, `path_prefix`, `base_url_env`, `placeholder_env` はすべて必須で、省略時の既定値は無い。組み込み名の再定義はスキーマエラー。上流ホストは宣言で固定し、リクエストから組み立てない。
 
 `scope`は自由文字列だが、既知のパターン（`admin`、`*:*`、`full-access`等）を含む場合は広すぎるスコープとして検査する（HARNESS-E003）。スコープ文字列そのものの意味論はサービスごとに違うため、MVPではパターン検査とtool側の必要スコープ宣言との突き合わせに加え、boundary側で許可したscopeパターン集合への包含をsubset解析で検査する（§5.4）。任意のscope文字列同士の意味的包含までは保証しない。
 
@@ -445,7 +449,7 @@ capabilities:
 conditions:
   irreversible_requires_approval: true
   untrusted_reader_with_external_sender_requires_approval: true
-  credential_inject: [egress-proxy]
+  credential_inject: [egress-proxy, env]
 limits:
   cost:
     per_task_usd_max: 5.00
@@ -789,7 +793,7 @@ credentials:
 宣言から以下を生成し、`.harness/releases/<version>/`に保存する。
 
 - `docker-compose.yaml`: エージェントコンテナとegress proxyコンテナの定義。
-- `egress-proxy.yaml`: 許可ホスト一覧、credential注入ルール（どのホストへのリクエストにどのcredentialを付けるか）。
+- `egress-proxy.yaml`: 許可ホストへの CONNECT 素通しと、preset で固定した上流への credential 注入。TLS は終端しない。
 - `policy.json`: toolごとの許可作用、承認必須フラグ、上限値。ランタイムがtool call時に参照する。
 - `manifest.snapshot.yaml`: 適用した宣言のコピー。
 
@@ -798,7 +802,7 @@ credentials:
 - コンテナは非rootユーザーで実行する。`cap_drop: [ALL]`、`no-new-privileges: true`。
 - ファイルシステムはread-only rootとし、`workspace`と`tmpfs`のみ書き込み可能にする。マウントは宣言のmodeに従い、既定read-only。
 - ネットワークは内部ネットワークのみとし、外部接続はegress proxy経由に限定する。egress proxyは宣言ホスト以外への接続を拒否する。
-- credentialは`inject: egress-proxy`の場合、コンテナ内の環境変数に置かず、proxyがリクエスト時にヘッダへ注入する。エージェントプロセスからcredentialの値が見えない状態を作る。
+- credentialは`inject: egress-proxy` かつ preset がある場合、エージェントにはプレースホルダだけを渡し、proxy が受け取ったヘッダを捨てて実値で上書きする。実値はエージェントの環境変数に置かない。向け替えできない相手は `inject: env`（警告）とする。Codex の URL はプロジェクトの `.codex/` ではなく agent ホームの `config.toml` に書く。
 - リソース上限（cpu、memory）とタスクtimeoutをcomposeに反映する。宣言のサイズは`Ki`/`Mi`/`Gi`/`Ti`のまま書き、composeへ出す`mem_limit`と`tmpfs.size`だけCompose仕様の`k`/`m`/`g`/`t`（compose-goでは1024の累乗）に変換する。`Gi`のまま出すと`docker compose config`が`invalid suffix: 'gi'`で失敗する。
 
 ### 7.2 credentialの扱い

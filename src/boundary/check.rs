@@ -296,7 +296,7 @@ capabilities:
 conditions:
   irreversible_requires_approval: true
   untrusted_reader_with_external_sender_requires_approval: true
-  credential_inject: [egress-proxy]
+  credential_inject: [egress-proxy, env]
 limits:
   cost:
     per_task_usd_max: 5.00

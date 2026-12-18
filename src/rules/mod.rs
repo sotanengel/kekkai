@@ -130,6 +130,21 @@ pub const RULES: &[Rule] = &[
         check: lint::e016_private_ip_egress,
     },
     Rule {
+        id: RuleId::GeminiPresetUnsupported,
+        stage: Stage::Lint,
+        check: lint::e017_gemini_preset,
+    },
+    Rule {
+        id: RuleId::EgressProxyPresetInvalid,
+        stage: Stage::Lint,
+        check: lint::e018_egress_proxy_preset,
+    },
+    Rule {
+        id: RuleId::InjectPortPublished,
+        stage: Stage::Lint,
+        check: lint::e019_inject_port_published,
+    },
+    Rule {
         id: RuleId::UnusedOrMisusedCredential,
         stage: Stage::Lint,
         check: lint::w009_credential_warnings,
@@ -194,6 +209,11 @@ pub const RULES: &[Rule] = &[
         stage: Stage::Lint,
         check: lint::w019_identity_undeclared,
     },
+    Rule {
+        id: RuleId::ClaudeDirectEgressMissing,
+        stage: Stage::Lint,
+        check: lint::w020_claude_direct_egress,
+    },
 ];
 
 /// The distinct rules [`check`] runs, in ID order.
@@ -214,6 +234,9 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::ExpiredWaiver,
     RuleId::ModelCredentialOnTool,
     RuleId::PrivateIpEgress,
+    RuleId::GeminiPresetUnsupported,
+    RuleId::EgressProxyPresetInvalid,
+    RuleId::InjectPortPublished,
     RuleId::CredentialInjectedAsEnv,
     RuleId::LongLivedCredential,
     RuleId::LatestImageTag,
@@ -233,6 +256,7 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::ToolIdentityUnpinned,
     RuleId::TracesDisabled,
     RuleId::IdentityUndeclared,
+    RuleId::ClaudeDirectEgressMissing,
 ];
 
 /// Result of running every rule and applying waivers.
@@ -538,6 +562,93 @@ limits:
             RULES[..first_lint]
                 .iter()
                 .all(|r| r.stage == Stage::References)
+        );
+    }
+
+    fn preset_manifest(preset: &str, egress_host: &str) -> String {
+        format!(
+            r"apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: preset-rules
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    egress:
+      - host: {egress_host}
+        port: 443
+        purpose: model-api
+credentials:
+  - name: model-key
+    source: env
+    env: MODEL_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: {preset}
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+"
+        )
+    }
+
+    #[test]
+    fn gemini_cli_preset_is_e017() {
+        let ids = error_ids(&preset_manifest("gemini-cli", "example.com"));
+        assert!(ids.contains(&RuleId::GeminiPresetUnsupported), "{ids:?}");
+        assert!(!ids.contains(&RuleId::EgressProxyPresetInvalid), "{ids:?}");
+    }
+
+    #[test]
+    fn egress_proxy_without_preset_is_e018() {
+        let text =
+            preset_manifest("claude-code", "example.com").replace("    preset: claude-code\n", "");
+        let ids = error_ids(&text);
+        assert!(ids.contains(&RuleId::EgressProxyPresetInvalid), "{ids:?}");
+    }
+
+    #[test]
+    fn claude_without_anthropic_egress_warns_w020_and_still_has_no_error() {
+        let parsed = parse_manifest(&preset_manifest("claude-code", "example.com")).unwrap();
+        let result = check(&parsed.manifest);
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|d| d.rule == RuleId::ClaudeDirectEgressMissing),
+            "{:?}",
+            result.findings
+        );
+        let errors: Vec<_> = result
+            .findings
+            .iter()
+            .filter(|d| {
+                d.rule == RuleId::EgressProxyPresetInvalid
+                    || d.rule == RuleId::GeminiPresetUnsupported
+            })
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn claude_with_anthropic_egress_does_not_warn_w020() {
+        let parsed = parse_manifest(&preset_manifest("claude-code", "api.anthropic.com")).unwrap();
+        let result = check(&parsed.manifest);
+        assert!(
+            !result
+                .findings
+                .iter()
+                .any(|d| d.rule == RuleId::ClaudeDirectEgressMissing),
+            "{:?}",
+            result.findings
         );
     }
 

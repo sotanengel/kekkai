@@ -380,6 +380,24 @@ fn write_release(loaded: Loaded) -> Report {
             };
         }
     }
+    if let Some(config) = &arts.codex_config {
+        let dir = release_dir.join("codex-home");
+        if let Err(err) = fs::create_dir_all(&dir) {
+            return Report {
+                file: Some(loaded.shown),
+                hash: Some(loaded.hash),
+                outcome: Outcome::Io { path: dir, err },
+            };
+        }
+        let out = dir.join("config.toml");
+        if let Err(err) = fs::write(&out, config) {
+            return Report {
+                file: Some(loaded.shown),
+                hash: Some(loaded.hash),
+                outcome: Outcome::Io { path: out, err },
+            };
+        }
+    }
     // Compute artifact hashes for drift detection (FIX-007)
     let artifact_hashes = ArtifactHashes::compute(
         &arts.docker_compose,

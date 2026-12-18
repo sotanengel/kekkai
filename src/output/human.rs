@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(out.stderr, "");
         assert_eq!(
             out.stdout,
-            "宣言: harness.yaml (sha256:2c93212353e9...)\n\nvalidate成功: エラー 0、警告 0。\n"
+            "宣言: harness.yaml (sha256:5ded81922949...)\n\n警告:\n  [HARNESS-W001] credentialを環境変数で注入しています\n    場所: credentials[slack-bot-token].inject (harness.yaml:75:5)\n    理由: credential slack-bot-token の inject が env です。プロセス環境から読めます。\n    修正: base URL を向け替えられる SDK なら preset 付きの inject: egress-proxy を使い、向け替えできないツールはこの警告を受け入れてください。\n\nvalidate成功: エラー 0、警告 1。\n"
         );
     }
 
@@ -879,7 +879,7 @@ mod tests {
         assert!(err.contains("場所: limits (harness.yaml)"), "{err}");
         assert!(err.contains("理由: "), "{err}");
         assert!(err.contains("修正: "), "{err}");
-        assert!(err.contains("エラー 8、警告 7"), "{err}");
+        assert!(err.contains("エラー 10、警告 7"), "{err}");
         assert!(err.contains("[HARNESS-E005]"), "{err}");
         assert!(err.contains("[HARNESS-E006]"), "{err}");
         assert!(err.contains("[HARNESS-W008]"), "{err}");
