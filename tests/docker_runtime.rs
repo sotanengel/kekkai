@@ -123,6 +123,13 @@ impl ComposeProject {
         for relative in ["workspace", "docs", "a/b", "a-b"] {
             fs::create_dir_all(dir.join(relative)).unwrap();
         }
+        // The agent runs as uid 65532. On Linux the bind mount keeps the
+        // host owner, so the workspace must be writable by that uid.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join("workspace"), fs::Permissions::from_mode(0o777)).unwrap();
+        }
         fs::write(dir.join("docs/readme.txt"), "docs").unwrap();
         fs::write(dir.join("not-mounted.txt"), "host-only").unwrap();
         let parsed = parse_manifest(MANIFEST).unwrap();
