@@ -72,8 +72,16 @@ fn restore_permissions(dir: &Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        // Do not follow symlinks. A fixture may point at /etc, and chmod
+        // plus recursion would walk the host filesystem.
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
-        if path.is_dir() {
+        if meta.is_dir() {
             restore_permissions(&path);
         }
     }
