@@ -65,6 +65,20 @@ jobs:
       - name: cargo test
         run: cargo test --all-features --locked
 
+  docker-runtime:
+    name: docker runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - name: container startup and isolation
+        run: cargo test --all-features --locked --test docker_runtime -- --ignored --test-threads=1
+
   build:
     name: build (release)
     runs-on: ubuntu-latest
