@@ -41,6 +41,8 @@ pub enum ChangeKind {
     PermissionIncrease,
     /// Reachable effects shrink.
     PermissionDecrease,
+    /// The tool binary's version or digest changed. Not a permission change.
+    ToolIdentity,
 }
 
 /// One line in the change list.
@@ -246,12 +248,17 @@ pub fn run_with_backend(
         .map(State::current_capabilities)
         .unwrap_or_default();
     let declared = enumerate(&parsed.manifest);
-    let capability_diff = CapabilityDiff::between(&previous, &declared);
+    let mut capability_diff = CapabilityDiff::between(&previous, &declared);
+    if let Some(prev) = state::previous_manifest(&manifest_dir, state.as_ref()) {
+        capability_diff.tool_identity =
+            crate::capability::tool_identity_changes(&prev, &parsed.manifest);
+    }
     let current_version = state.as_ref().map(|s| s.current_version);
     let next_version = current_version.unwrap_or(0).saturating_add(1);
 
     let today = crate::rules::today_utc();
-    let checked = crate::rules::check_plan(&parsed.manifest, &capability_diff, today);
+    let checked =
+        crate::rules::check_plan_in(&parsed.manifest, &capability_diff, today, &manifest_dir);
     let mut findings: Vec<Finding> = checked
         .findings
         .into_iter()
@@ -366,6 +373,7 @@ fn maybe_write_out(
             capability_diff: CapabilityDiffOut {
                 added: caps_to_strings(&capability_diff.added),
                 removed: caps_to_strings(&capability_diff.removed),
+                tool_identity: identity_out(capability_diff),
             },
             boundary_check,
             checks: findings
@@ -609,6 +617,15 @@ fn classify_changes(
             summary: format!("- {cap}"),
         });
     }
+    for change in &diff.tool_identity {
+        changes.push(Change {
+            kind: ChangeKind::ToolIdentity,
+            summary: format!(
+                "tool {} の実体が {} から {} に変わる",
+                change.name, change.from, change.to
+            ),
+        });
+    }
 
     changes
 }
@@ -691,6 +708,7 @@ fn write_plan_log(
                 .map(Capability::as_str)
                 .map(str::to_owned)
                 .collect(),
+            tool_identity: identity_out(diff),
         },
     };
     let bytes = serde_json::to_vec_pretty(&record).map_err(io::Error::other)?;
@@ -733,6 +751,26 @@ struct PlanOut<'a> {
 struct CapabilityDiffOut {
     added: Vec<String>,
     removed: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_identity: Vec<ToolIdentityOut>,
+}
+
+#[derive(Serialize)]
+struct ToolIdentityOut {
+    name: String,
+    from: String,
+    to: String,
+}
+
+fn identity_out(diff: &CapabilityDiff) -> Vec<ToolIdentityOut> {
+    diff.tool_identity
+        .iter()
+        .map(|change| ToolIdentityOut {
+            name: change.name.clone(),
+            from: change.from.clone(),
+            to: change.to.clone(),
+        })
+        .collect()
 }
 
 #[derive(Serialize)]

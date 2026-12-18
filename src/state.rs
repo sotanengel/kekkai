@@ -109,6 +109,20 @@ impl ArtifactHashes {
     }
 }
 
+/// The manifest snapshot of the current release, when the file parses.
+#[must_use]
+pub fn previous_manifest(
+    manifest_dir: &Path,
+    state: Option<&State>,
+) -> Option<crate::manifest::model::Manifest<crate::manifest::model::Draft>> {
+    let release = state?.current()?;
+    let path = release_dir(manifest_dir, release.version).join("manifest.snapshot.yaml");
+    let text = fs::read_to_string(path).ok()?;
+    crate::manifest::parse_manifest(&text)
+        .ok()
+        .map(|parsed| parsed.manifest)
+}
+
 /// The contents of `.harness/state.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {

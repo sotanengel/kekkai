@@ -181,8 +181,8 @@ pub enum Command {
         )]
         against_plan: Option<PathBuf>,
     },
-    /// Checks the manifest's syntax and schema only.
-    #[command(about = "宣言ファイルの構文・スキーマ検査のみ行う")]
+    /// Checks syntax, schema, and the same in-manifest lint rules as `plan`.
+    #[command(about = "宣言の構文・スキーマ検査と lint（plan と同じ宣言内ルール）を行う")]
     Validate,
     /// Prints the version.
     #[command(about = "バージョン表示")]

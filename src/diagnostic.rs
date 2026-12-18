@@ -99,6 +99,8 @@ pub enum RuleId {
     DuplicateEgress,
     /// W016: cost limit is extremely small.
     CostLimitTooLow,
+    /// W017: a tool has neither version nor digest.
+    ToolIdentityUnpinned,
 }
 
 impl RuleId {
@@ -136,6 +138,7 @@ impl RuleId {
         Self::TimeoutMismatch,
         Self::DuplicateEgress,
         Self::CostLimitTooLow,
+        Self::ToolIdentityUnpinned,
     ];
 
     /// The ID without the prefix, such as `E008`.
@@ -174,6 +177,7 @@ impl RuleId {
             Self::TimeoutMismatch => "W014",
             Self::DuplicateEgress => "W015",
             Self::CostLimitTooLow => "W016",
+            Self::ToolIdentityUnpinned => "W017",
         }
     }
 
@@ -196,7 +200,8 @@ impl RuleId {
             | Self::ExtremeResources
             | Self::TimeoutMismatch
             | Self::DuplicateEgress
-            | Self::CostLimitTooLow => Severity::Warning,
+            | Self::CostLimitTooLow
+            | Self::ToolIdentityUnpinned => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -243,6 +248,7 @@ impl RuleId {
             Self::TimeoutMismatch => "resources.timeoutとlimits.time.per_taskが一致しません",
             Self::DuplicateEgress => "egressに重複したホストがあります",
             Self::CostLimitTooLow => "コスト上限が極端に小さい値です",
+            Self::ToolIdentityUnpinned => "toolのversionもdigestもありません",
         }
     }
 
@@ -331,7 +337,7 @@ mod tests {
         let codes: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.code()).collect();
         let expected: Vec<String> = (1..=16)
             .map(|n| format!("E{n:03}"))
-            .chain((1..=16).map(|n| format!("W{n:03}")))
+            .chain((1..=17).map(|n| format!("W{n:03}")))
             .collect();
         assert_eq!(codes, expected);
         assert_eq!(codes.iter().collect::<HashSet<_>>().len(), codes.len());

@@ -161,10 +161,21 @@ eval command.
   enforcement depends on the runtime environment (Docker network policies,
   Envoy sidecar, etc.).
 - **Credential security**: kekkai warns about credentials in manifests and
-  broad scopes, but does not validate that credentials are actually secure
-  or properly rotated.
-- **Complete static analysis**: While kekkai catches many common issues,
-  it cannot detect all possible security problems in tool implementations.
+  broad scopes (`admin`, `superuser`, `full-access`, and similar words),
+  but scope text is free-form. Boundary scope inclusion is the control that
+  holds. kekkai does not check that a credential is rotated or that the
+  provider will accept it.
+- **Complete static analysis**: Shell and interpreter checks (`HARNESS-E011`)
+  are a backstop, not a sandbox. They reject wrappers (`env`, `command`,
+  `exec`, `timeout`, `nice`, `setsid`, `nohup`, `stdbuf`, `xargs`, `find
+  -exec`, `busybox`) when the next command is a shell or an inline
+  interpreter (`python -c`, `deno eval`, `php -r`, `lua -e`, `osascript -e`,
+  `powershell -Command`), and a few known escape utilities (`curl`,
+  `wget`, `sed` execute, `vim -c`, `git -c core.pager`, `make -f -`,
+  `tar --to-command`, `ssh`, `nc -e`, `socat EXEC`). A renamed binary,
+  a new flag, or a script that is not in that list still passes. The
+  boundary and the container sandbox are the controls that hold. A normal
+  MCP launch such as `["doc-search-mcp", "--readonly"]` is allowed.
 
 ## Development
 

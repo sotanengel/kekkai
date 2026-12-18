@@ -120,13 +120,26 @@ fn path_text(path: &Text) -> String {
     path.to_string()
 }
 
-/// The difference between two capability sets.
+/// A tool whose version or digest changed without a permission change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolIdentityChange {
+    /// Tool name.
+    pub name: String,
+    /// Previous version/digest label.
+    pub from: String,
+    /// Next version/digest label.
+    pub to: String,
+}
+
+/// The difference between two capability sets, plus tool-identity changes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CapabilityDiff {
     /// Present in `next` but not in `previous`.
     pub added: Vec<Capability>,
     /// Present in `previous` but not in `next`.
     pub removed: Vec<Capability>,
+    /// Same tool name, different version or digest. Not a permission change.
+    pub tool_identity: Vec<ToolIdentityChange>,
 }
 
 impl CapabilityDiff {
@@ -136,9 +149,55 @@ impl CapabilityDiff {
         Self {
             added: next.difference(previous).cloned().collect(),
             removed: previous.difference(next).cloned().collect(),
+            tool_identity: Vec::new(),
         }
     }
 
+    /// Whether tool identity changed and apply must see a policy verify.
+    #[must_use]
+    pub fn has_tool_identity_change(&self) -> bool {
+        !self.tool_identity.is_empty()
+    }
+}
+
+/// Compares version and digest of tools that exist in both manifests.
+#[must_use]
+pub fn tool_identity_changes(
+    previous: &Manifest<Draft>,
+    next: &Manifest<Draft>,
+) -> Vec<ToolIdentityChange> {
+    let mut out = Vec::new();
+    for tool in &next.tools {
+        let Some(old) = previous
+            .tools
+            .iter()
+            .find(|candidate| candidate.name == tool.name)
+        else {
+            continue;
+        };
+        let from = identity_label(old);
+        let to = identity_label(tool);
+        if from != to {
+            out.push(ToolIdentityChange {
+                name: tool.name.to_string(),
+                from,
+                to,
+            });
+        }
+    }
+    out
+}
+
+fn identity_label(tool: &Tool<Draft>) -> String {
+    match (&tool.version, &tool.digest) {
+        (Some(version), Some(digest)) => format!("version={version},digest={digest}"),
+        (Some(version), None) => format!("version={version}"),
+        (None, Some(digest)) => format!("digest={digest}"),
+        (None, None) => "unpinned".to_owned(),
+    }
+}
+
+impl CapabilityDiff {
     /// Whether any capability was added.
     #[must_use]
     pub fn has_permission_increase(&self) -> bool {
@@ -168,6 +227,75 @@ mod tests {
 
     const SAFE: &str = include_str!("../tests/fixtures/safe.yaml");
     const MINIMAL: &str = include_str!("../tests/fixtures/minimal.yaml");
+
+    #[test]
+    fn tool_identity_change_is_not_a_permission_diff() {
+        let previous = parse_manifest(
+            r#"
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: pin
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+tools:
+  - name: doc-search
+    source: mcp
+    command: ["doc-search-mcp", "--readonly"]
+    version: "1.0.0"
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+"#,
+        )
+        .unwrap();
+        let next_text = r#"
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: pin
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+tools:
+  - name: doc-search
+    source: mcp
+    command: ["doc-search-mcp", "--readonly"]
+    version: "1.4.0"
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+"#;
+        let next = parse_manifest(next_text).unwrap();
+        let diff =
+            CapabilityDiff::between(&enumerate(&previous.manifest), &enumerate(&next.manifest));
+        assert!(diff.added.is_empty(), "{:?}", diff.added);
+        assert!(diff.removed.is_empty(), "{:?}", diff.removed);
+        let identity = super::tool_identity_changes(&previous.manifest, &next.manifest);
+        assert_eq!(identity.len(), 1);
+        assert_eq!(identity[0].name, "doc-search");
+        assert_eq!(identity[0].from, "version=1.0.0");
+        assert_eq!(identity[0].to, "version=1.4.0");
+        let mut diff = diff;
+        diff.tool_identity = identity;
+        assert!(diff.has_tool_identity_change());
+        assert!(!diff.has_permission_increase());
+    }
 
     #[test]
     fn minimal_manifest_has_only_the_default_workspace() {

@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(ManifestHash::of(b"abc").to_string(), ABC);
         assert_eq!(
             ManifestHash::of(include_bytes!("../../tests/fixtures/safe.yaml")).to_string(),
-            "sha256:7ef3ec8a17e24492027ddf9e8afd5a30f4d1fef42117b35f1e4c168fb1601729"
+            "sha256:6e6a419af81f254504a8349dd6471cbc4303e83252b51128550883d0ac72484d"
         );
     }
 

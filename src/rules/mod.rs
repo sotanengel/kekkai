@@ -14,6 +14,8 @@ pub mod waiver;
 pub use self::lint::today_utc;
 pub use self::references::{BrokenReference, References, Site};
 pub use self::waiver::{WaivedFinding, WaiverOutcome};
+use std::path::Path;
+
 use crate::capability::CapabilityDiff;
 use crate::diagnostic::{Diagnostic, RuleId};
 use crate::manifest::model::{Draft, Manifest};
@@ -35,6 +37,9 @@ pub struct Input<'a> {
     pub manifest: &'a Manifest<Draft>,
     /// The declared names and the broken references.
     pub references: &'a References<'a>,
+    /// Directory that contains the declaration, when the caller has one.
+    /// Mount rules use it to resolve symlinks. `None` keeps lexical checks only.
+    pub base_dir: Option<&'a Path>,
 }
 
 /// One rule: its ID, its stage, and the check itself.
@@ -174,6 +179,11 @@ pub const RULES: &[Rule] = &[
         stage: Stage::Lint,
         check: lint::w016_cost_limit_too_low,
     },
+    Rule {
+        id: RuleId::ToolIdentityUnpinned,
+        stage: Stage::Lint,
+        check: lint::w017_tool_identity_unpinned,
+    },
 ];
 
 /// The distinct rules [`check`] runs, in ID order.
@@ -210,6 +220,7 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::TimeoutMismatch,
     RuleId::DuplicateEgress,
     RuleId::CostLimitTooLow,
+    RuleId::ToolIdentityUnpinned,
 ];
 
 /// Result of running every rule and applying waivers.
@@ -226,13 +237,30 @@ pub struct CheckResult {
 /// Runs every rule and applies waivers using today's UTC date.
 #[must_use]
 pub fn check(manifest: &Manifest<Draft>) -> CheckResult {
-    check_at(manifest, lint::today_utc(), None)
+    check_at(manifest, lint::today_utc(), None, None)
+}
+
+/// Like [`check`], resolving mount symlinks from `base_dir`.
+#[must_use]
+pub fn check_in(manifest: &Manifest<Draft>, base_dir: &Path) -> CheckResult {
+    check_at(manifest, lint::today_utc(), None, Some(base_dir))
 }
 
 /// Like [`check`], also evaluating `HARNESS-E012` against a capability diff.
 #[must_use]
 pub fn check_plan(manifest: &Manifest<Draft>, diff: &CapabilityDiff, today: Date) -> CheckResult {
-    check_at(manifest, today, Some(diff))
+    check_at(manifest, today, Some(diff), None)
+}
+
+/// Like [`check_plan`], resolving mount symlinks from `base_dir`.
+#[must_use]
+pub fn check_plan_in(
+    manifest: &Manifest<Draft>,
+    diff: &CapabilityDiff,
+    today: Date,
+    base_dir: &Path,
+) -> CheckResult {
+    check_at(manifest, today, Some(diff), Some(base_dir))
 }
 
 /// Runs rules with an injected "today" for tests.
@@ -241,11 +269,13 @@ pub fn check_at(
     manifest: &Manifest<Draft>,
     today: Date,
     diff: Option<&CapabilityDiff>,
+    base_dir: Option<&Path>,
 ) -> CheckResult {
     let references = References::resolve(manifest);
     let input = Input {
         manifest,
         references: &references,
+        base_dir,
     };
     let mut raw: Vec<Diagnostic> = RULES.iter().flat_map(|rule| (rule.check)(input)).collect();
     if let Some(diff) = diff {
@@ -275,7 +305,7 @@ mod tests {
     fn error_ids(text: &str) -> Vec<RuleId> {
         let parsed = parse_manifest(text).unwrap();
         let today = Date::parse("2026-12-13").unwrap();
-        let mut ids: Vec<RuleId> = check_at(&parsed.manifest, today, None)
+        let mut ids: Vec<RuleId> = check_at(&parsed.manifest, today, None, None)
             .findings
             .into_iter()
             .filter(|d| d.severity == crate::diagnostic::Severity::Error)
@@ -284,6 +314,94 @@ mod tests {
         ids.sort();
         ids.dedup();
         ids
+    }
+
+    fn manifest_with_egress_host(host: &str) -> String {
+        format!(
+            r#"apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: host-case
+model:
+  provider: local
+  name: llama-3
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    egress:
+      - host: "{host}"
+        port: 443
+        purpose: model-api
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+"#
+        )
+    }
+
+    #[test]
+    fn private_host_notations_are_e016() {
+        for host in [
+            "0.0.0.0",
+            "2130706433",
+            "0x7f000001",
+            "0177.0.0.1",
+            "localhost.",
+            "metadata.google.internal.",
+            "169.254.169.254.",
+            "100.100.100.200",
+        ] {
+            let ids = error_ids(&manifest_with_egress_host(host));
+            assert!(
+                ids.contains(&RuleId::PrivateIpEgress),
+                "{host} must be E016, got {ids:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn uppercase_tool_url_matches_declared_egress() {
+        let text = r"apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: host-case
+model:
+  provider: local
+  name: llama-3
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    egress:
+      - host: api.anthropic.com
+        port: 443
+        purpose: tool:fetch
+tools:
+  - name: fetch
+    source: http
+    url: https://API.ANTHROPIC.COM/x
+    permissions:
+      network: egress-declared
+      filesystem: none
+      irreversible: false
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+        let ids = error_ids(text);
+        assert!(
+            !ids.contains(&RuleId::UndeclaredEgress),
+            "uppercase host must not be E004, got {ids:?}"
+        );
     }
 
     #[test]
@@ -304,7 +422,7 @@ mod tests {
     fn minimal_example_only_warns_about_missing_boundary() {
         let parsed = parse_manifest(MINIMAL).unwrap();
         let today = Date::parse("2026-12-13").unwrap();
-        let result = check_at(&parsed.manifest, today, None);
+        let result = check_at(&parsed.manifest, today, None, None);
         let errors: Vec<_> = result
             .findings
             .iter()

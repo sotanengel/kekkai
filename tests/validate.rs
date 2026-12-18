@@ -55,7 +55,7 @@ fn safe_example_passes_naming_the_file_and_its_hash_first() {
     let stdout = stdout_of(&assert);
     assert_eq!(
         stdout.lines().next(),
-        Some("宣言: harness.yaml (sha256:7ef3ec8a17e2...)"),
+        Some("宣言: harness.yaml (sha256:6e6a419af81f...)"),
         "{stdout}"
     );
     assert!(
@@ -67,6 +67,82 @@ fn safe_example_passes_naming_the_file_and_its_hash_first() {
 #[test]
 fn minimal_manifest_passes() {
     validate_text(MINIMAL, &[]).success().stderr("");
+}
+
+fn manifest_mounting(workspace: &str, mounts: &str) -> String {
+    format!(
+        r"apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: mounts
+model:
+  provider: local
+  name: llama-3
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  filesystem:
+    workspace:
+      path: {workspace}
+      mode: read-write
+    mounts:
+{mounts}limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+"
+    )
+}
+
+#[test]
+fn system_directories_and_symlink_mounts_are_e006() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new();
+    dir.dir(".harness");
+    symlink("/etc", dir.path().join("link-etc")).unwrap();
+    symlink(dir.path().join(".harness"), dir.path().join("link-harness")).unwrap();
+    symlink("/var/run/docker.sock", dir.path().join("link-sock")).unwrap();
+    symlink("/etc", dir.path().join("workspace")).unwrap();
+
+    let mounts = r"      - path: ./link-etc
+        mode: read-write
+      - path: ./link-harness
+        mode: read-only
+      - path: ./link-sock
+        mode: read-only
+      - path: /proc
+        mode: read-only
+      - path: /sys
+        mode: read-only
+      - path: /dev
+        mode: read-only
+      - path: /run
+        mode: read-only
+      - path: /root
+        mode: read-only
+      - path: /var
+        mode: read-only
+      - path: /usr
+        mode: read-only
+      - path: /bin
+        mode: read-only
+";
+    let text = manifest_mounting("./workspace", mounts);
+    dir.write("harness.yaml", &text);
+    let assert = kekkai_in(dir.path())
+        .arg("validate")
+        .assert()
+        .code(EXIT_FAILURE);
+    let stderr = stderr_of(&assert);
+    let count = stderr.matches("[HARNESS-E006]").count();
+    assert!(
+        count >= 12,
+        "expected E006 for symlink /etc, .harness, docker.sock, workspace symlink, and system dirs, got {count}:\n{stderr}"
+    );
 }
 
 #[test]
@@ -99,7 +175,7 @@ fn structural_violations_exit_2_with_their_location() {
             "unknown nested field",
             "    input_trust: trusted",
             "    input_trsut: trusted",
-            "tools[0].input_trsut (harness.yaml:46:5)",
+            "tools[0].input_trsut (harness.yaml:47:5)",
         ),
         (
             "unknown field under resources",
@@ -177,12 +253,12 @@ fn duplicate_tool_and_credential_names_exit_2() {
         (
             "  - name: slack-draft",
             "  - name: doc-search",
-            "tools[1].name (harness.yaml:48:5)",
+            "tools[1].name (harness.yaml:49:5)",
         ),
         (
             "  - name: slack-bot-token",
             "  - name: anthropic-api-key",
-            "credentials[1].name (harness.yaml:66:5)",
+            "credentials[1].name (harness.yaml:68:5)",
         ),
     ] {
         let text = SAFE.replacen(from, to, 1);
@@ -657,7 +733,7 @@ fn help_describes_subcommands_and_flags_in_japanese() {
     let dir = TempDir::new();
     let top = stdout_of(&kekkai_in(dir.path()).arg("--help").assert().success());
     assert!(
-        top.contains("宣言ファイルの構文・スキーマ検査のみ行う"),
+        top.contains("宣言の構文・スキーマ検査と lint（plan と同じ宣言内ルール）を行う"),
         "{top}"
     );
     assert!(top.contains("バージョン表示"), "{top}");

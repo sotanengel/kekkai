@@ -23,11 +23,13 @@ tools:
   - name: mail-reader
     source: mcp
     command: "mail-mcp --all"
+    version: "0.0.0-broken"
     input_trust: untrusted
     credentials: [gmail-token]
   - name: slack-send
     source: mcp
     command: ["slack-mcp", "send"]
+    version: "0.0.0-broken"
     permissions:
       network: egress-declared
       irreversible: true

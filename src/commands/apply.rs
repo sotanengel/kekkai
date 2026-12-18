@@ -19,7 +19,7 @@ use crate::state::{self, ArtifactHashes, Release, SCHEMA_VERSION, State, StateEr
 use crate::{discover, manifest};
 
 /// Options for `kekkai apply`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Options {
     /// Manifest path override.
     pub file: Option<PathBuf>,
@@ -33,6 +33,19 @@ pub struct Options {
     pub stdin_is_terminal: bool,
     /// Whether stdout is a terminal.
     pub stdout_is_terminal: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            file: None,
+            auto_approve: false,
+            plan: None,
+            backend: "docker".to_owned(),
+            stdin_is_terminal: false,
+            stdout_is_terminal: false,
+        }
+    }
 }
 
 /// Outcome of apply.
@@ -72,6 +85,13 @@ pub enum Outcome {
         /// Cause.
         err: io::Error,
     },
+    /// `--backend` is not docker, or it disagrees with the declaration.
+    BackendRejected {
+        /// What was wrong.
+        message: String,
+        /// What to pass instead.
+        fix: String,
+    },
 }
 
 /// Report for rendering.
@@ -98,7 +118,8 @@ impl Report {
             Outcome::Invalid(_)
             | Outcome::Unloadable(_)
             | Outcome::BadState(_)
-            | Outcome::Io { .. } => Exit::Usage,
+            | Outcome::Io { .. }
+            | Outcome::BackendRejected { .. } => Exit::Usage,
         }
     }
 }
@@ -106,10 +127,32 @@ impl Report {
 /// Runs apply.
 #[must_use]
 pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
+    if let Err(err) = crate::backend::require_docker_backend(&options.backend) {
+        return Report {
+            file: options.file.clone(),
+            hash: None,
+            outcome: Outcome::BackendRejected {
+                message: err.message,
+                fix: err.fix,
+            },
+        };
+    }
     let loaded = match load_for_apply(options, cwd) {
         Ok(loaded) => loaded,
         Err(report) => return report,
     };
+    let declared_backend = loaded.parsed.manifest.runtime.backend.to_string();
+    if let Err(err) = crate::backend::require_matching_backend(&options.backend, &declared_backend)
+    {
+        return Report {
+            file: Some(loaded.shown),
+            hash: Some(loaded.hash),
+            outcome: Outcome::BackendRejected {
+                message: err.message,
+                fix: err.fix,
+            },
+        };
+    }
     let errors = count_blocking_errors(&loaded);
     if errors > 0 {
         return Report {
@@ -166,13 +209,22 @@ fn confirm_apply() -> bool {
     answer == "y" || answer == "yes"
 }
 
-fn missing_verify_suites(loaded: &Loaded) -> Option<Vec<&'static str>> {
+fn capability_diff(loaded: &Loaded) -> crate::capability::CapabilityDiff {
     let prev_caps = loaded
         .previous
         .as_ref()
         .map(State::current_capabilities)
         .unwrap_or_default();
-    let diff = crate::capability::CapabilityDiff::between(&prev_caps, &loaded.declared);
+    let mut diff = crate::capability::CapabilityDiff::between(&prev_caps, &loaded.declared);
+    if let Some(prev) = state::previous_manifest(&loaded.manifest_dir, loaded.previous.as_ref()) {
+        diff.tool_identity =
+            crate::capability::tool_identity_changes(&prev, &loaded.parsed.manifest);
+    }
+    diff
+}
+
+fn missing_verify_suites(loaded: &Loaded) -> Option<Vec<&'static str>> {
+    let diff = capability_diff(loaded);
     let eval_required = loaded
         .parsed
         .manifest
@@ -258,13 +310,13 @@ fn load_for_apply(options: &Options, cwd: &io::Result<PathBuf>) -> Result<Loaded
 }
 
 fn count_blocking_errors(loaded: &Loaded) -> usize {
-    let prev_caps = loaded
-        .previous
-        .as_ref()
-        .map(State::current_capabilities)
-        .unwrap_or_default();
-    let diff = crate::capability::CapabilityDiff::between(&prev_caps, &loaded.declared);
-    let checked = rules::check_plan(&loaded.parsed.manifest, &diff, rules::today_utc());
+    let diff = capability_diff(loaded);
+    let checked = rules::check_plan_in(
+        &loaded.parsed.manifest,
+        &diff,
+        rules::today_utc(),
+        &loaded.manifest_dir,
+    );
     let mut errors = checked
         .findings
         .iter()

@@ -39,6 +39,7 @@ tools:
   - name: doc-search
     source: mcp              # mcp | local | http
     command: ["doc-search-mcp", "--readonly"]
+    version: "1.4.0"
     permissions:
       filesystem: read-only
       network: none
@@ -48,6 +49,7 @@ tools:
   - name: slack-draft
     source: mcp
     command: ["slack-mcp"]
+    version: "1.4.0"
     permissions:
       filesystem: none
       network: egress-declared

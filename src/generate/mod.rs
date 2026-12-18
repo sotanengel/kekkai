@@ -235,6 +235,27 @@ mod tests {
     }
 
     #[test]
+    fn compose_sizes_use_compose_spec_units_not_kubernetes() {
+        let text = include_str!("../../tests/fixtures/safe.yaml");
+        let parsed = parse_manifest(text).unwrap();
+        let arts = artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            Path::new(MANIFEST_DIR),
+        );
+        let compose = &arts.docker_compose;
+        assert!(compose.contains("mem_limit: 2g\n"), "{compose}");
+        assert!(compose.contains("size: 512m\n"), "{compose}");
+        for suffix in ["Gi", "Mi", "Ki", "Ti"] {
+            assert!(
+                !compose.contains(suffix),
+                "compose must not contain Kubernetes unit {suffix}: {compose}"
+            );
+        }
+    }
+
+    #[test]
     fn bind_sources_are_absolute_under_manifest_dir_and_targets_are_readable() {
         let text = include_str!("../../tests/fixtures/safe.yaml");
         let parsed = parse_manifest(text).unwrap();

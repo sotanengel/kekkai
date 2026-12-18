@@ -1,7 +1,8 @@
-//! `kekkai validate`: schema checks only.
+//! `kekkai validate`: schema checks and the same in-manifest lint as `plan`.
 //!
-//! Reads the manifest file and nothing else: no Docker, no network, no
-//! environment variable values, and no files the manifest refers to.
+//! Reads the manifest file. Mount rules may stat paths next to that file so
+//! symlinks can be judged. It does not start Docker, open the network, or
+//! read environment variable values.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -105,9 +106,16 @@ impl Report {
 /// Validates manifest bytes already read from `file`.
 #[must_use]
 pub fn validate_bytes(file: PathBuf, bytes: &[u8]) -> Report {
+    validate_at(file, bytes, None)
+}
+
+fn validate_at(file: PathBuf, bytes: &[u8], base_dir: Option<&Path>) -> Report {
     let outcome = match manifest::parse_manifest_bytes(bytes) {
         Ok(parsed) => {
-            let checked = rules::check(&parsed.manifest);
+            let checked = match base_dir {
+                Some(dir) => rules::check_in(&parsed.manifest, dir),
+                None => rules::check(&parsed.manifest),
+            };
             let mut findings: Vec<Finding> = checked
                 .findings
                 .into_iter()
@@ -173,13 +181,14 @@ fn element_name(parsed: &ParsedManifest, section: &str, index: usize) -> Option<
 pub fn run(file: Option<&Path>, cwd: &io::Result<PathBuf>) -> Report {
     match load::locate(file, cwd).and_then(|path| load::read(&path).map(|bytes| (path, bytes))) {
         Ok((path, bytes)) => {
+            let base_dir = path.parent().map(Path::to_path_buf);
             // Name the file as the user wrote it, or relative to where the search began.
             let shown = match (file, cwd) {
                 (Some(file), _) => file.to_path_buf(),
                 (None, Ok(cwd)) => discover::relative_to(cwd, &path),
                 (None, Err(_)) => path,
             };
-            validate_bytes(shown, &bytes)
+            validate_at(shown, &bytes, base_dir.as_deref())
         }
         Err(err) => Report {
             file: file.map(Path::to_path_buf),
@@ -383,7 +392,7 @@ mod tests {
                     path: tools.index(1),
                     label: "tools[slack-draft]".to_owned(),
                     location: Some(Location {
-                        line: 48,
+                        line: 49,
                         column: 5
                     }),
                 },
@@ -391,7 +400,7 @@ mod tests {
                     path: FieldPath::root().field("credentials").index(1),
                     label: "credentials[slack-bot-token]".to_owned(),
                     location: Some(Location {
-                        line: 66,
+                        line: 68,
                         column: 5
                     }),
                 },

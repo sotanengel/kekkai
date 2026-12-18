@@ -222,6 +222,15 @@ struct PlanChangeOut<'a> {
 struct CapabilityDiffOut {
     added: Vec<String>,
     removed: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_identity: Vec<ToolIdentityOut>,
+}
+
+#[derive(Debug, Serialize)]
+struct ToolIdentityOut {
+    name: String,
+    from: String,
+    to: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -237,6 +246,30 @@ struct PlanSummary {
     errors: usize,
     warnings: usize,
     permission_increases: usize,
+}
+
+fn capability_diff_out(diff: &crate::capability::CapabilityDiff) -> CapabilityDiffOut {
+    CapabilityDiffOut {
+        added: diff
+            .added
+            .iter()
+            .map(|cap| cap.as_str().to_owned())
+            .collect(),
+        removed: diff
+            .removed
+            .iter()
+            .map(|cap| cap.as_str().to_owned())
+            .collect(),
+        tool_identity: diff
+            .tool_identity
+            .iter()
+            .map(|change| ToolIdentityOut {
+                name: change.name.clone(),
+                from: change.from.clone(),
+                to: change.to.clone(),
+            })
+            .collect(),
+    }
 }
 
 /// Renders a `plan` report (§2.5).
@@ -267,20 +300,7 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
                     summary: &c.summary,
                 })
                 .collect(),
-            CapabilityDiffOut {
-                added: body
-                    .capability_diff
-                    .added
-                    .iter()
-                    .map(|c| c.as_str().to_owned())
-                    .collect(),
-                removed: body
-                    .capability_diff
-                    .removed
-                    .iter()
-                    .map(|c| c.as_str().to_owned())
-                    .collect(),
-            },
+            capability_diff_out(&body.capability_diff),
             BoundaryCheckOut {
                 status: &body.boundary_check.status,
                 boundary_ref: body.boundary_check.boundary_ref.as_deref(),
@@ -293,6 +313,7 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
             CapabilityDiffOut {
                 added: Vec::new(),
                 removed: Vec::new(),
+                tool_identity: Vec::new(),
             },
             BoundaryCheckOut {
                 status: &not_configured,
@@ -632,6 +653,16 @@ pub fn apply(report: &crate::commands::apply::Report, options: Options) -> Rende
                 kind: "bad_state",
                 message: err.to_string(),
                 fix: ".harness/state.json を直すか、削除してください。".to_owned(),
+            }),
+        ),
+        Outcome::BackendRejected { message, fix } => (
+            Status::Error,
+            None,
+            None,
+            Some(ApplyErrorDetail {
+                kind: "backend",
+                message: message.clone(),
+                fix: fix.clone(),
             }),
         ),
         Outcome::Io { path, err } => (
@@ -1003,7 +1034,7 @@ mod tests {
         assert_eq!(doc["manifest"], "harness.yaml");
         assert_eq!(
             doc["manifest_hash"],
-            "sha256:7ef3ec8a17e24492027ddf9e8afd5a30f4d1fef42117b35f1e4c168fb1601729"
+            "sha256:6e6a419af81f254504a8349dd6471cbc4303e83252b51128550883d0ac72484d"
         );
         assert_eq!(doc["status"], "pass");
         assert_eq!(doc["checks"], json!([]));
@@ -1066,7 +1097,7 @@ mod tests {
         let error = &doc["error"];
         assert_eq!(error["kind"], "unknown_field");
         assert_eq!(error["path"], "tools[0].input_trsut");
-        assert_eq!(error["location"], json!({"line": 46, "column": 5}));
+        assert_eq!(error["location"], json!({"line": 47, "column": 5}));
         assert!(error["message"].as_str().unwrap().contains("input_trsut"));
         assert!(error["fix"].as_str().unwrap().contains("input_trust"));
     }
@@ -1178,7 +1209,7 @@ mod tests {
         }
         assert_eq!(
             doc["manifest_hash"],
-            "sha256:df7a1c6726260f80ec12b947893093c5026164b070a635388229ad7bbf3a4596"
+            "sha256:388c58a313ebd6fb4515b304d6280191e0f268a72643ae9c9382ebc988f9cb26"
         );
     }
 
