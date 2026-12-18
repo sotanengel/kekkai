@@ -1,7 +1,7 @@
 $ kekkai validate --verbose
 exit: 0
 --- stdout ---
-宣言: harness.yaml (sha256:6e6a419af81f...)
+宣言: harness.yaml (sha256:2c93212353e9...)
 
 検査したルール:
   合格  [HARNESS-E001] 検査内容: toolの権限がruntimeの宣言を超えています
@@ -38,6 +38,7 @@ exit: 0
   合格  [HARNESS-W016] 検査内容: コスト上限が極端に小さい値です
   合格  [HARNESS-W017] 検査内容: toolのversionもdigestもありません
   合格  [HARNESS-W018] 検査内容: トレース出力が無効です
+  合格  [HARNESS-W019] 検査内容: identityが宣言されていません
 
 validate成功: エラー 0、警告 0。
 --- stderr ---

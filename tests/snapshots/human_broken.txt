@@ -83,4 +83,12 @@ exit: 1
     理由: 承認が必要ですが approvals.approvers が空です。承認を処理する人がいません。
     修正: approvals.approvers に承認者を追加してください（例: ["team:platform"]）。
 
-validate失敗: エラー 8、警告 6。
+  [HARNESS-W019] identityが宣言されていません
+    場所: identity (harness.yaml)
+    理由: identity がありません。誰の権限で動くかが宣言されていません。
+    修正: identity:
+            agent: agent:doc-summarizer
+            on_behalf_of: team:platform
+          を追加してください。
+
+validate失敗: エラー 8、警告 7。

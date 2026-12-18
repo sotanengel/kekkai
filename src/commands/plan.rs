@@ -107,6 +107,7 @@ pub struct PlanBody {
 
 /// Outcome of one `kekkai plan`.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // PlanBody is the success path; boxing it would touch every match.
 pub enum Outcome {
     /// Schema and rules ran.
     Planned(PlanBody),
@@ -252,6 +253,8 @@ pub fn run_with_backend(
     if let Some(prev) = state::previous_manifest(&manifest_dir, state.as_ref()) {
         capability_diff.tool_identity =
             crate::capability::tool_identity_changes(&prev, &parsed.manifest);
+        capability_diff.model_identity =
+            crate::capability::model_identity_change(&prev, &parsed.manifest);
     }
     let current_version = state.as_ref().map(|s| s.current_version);
     let next_version = current_version.unwrap_or(0).saturating_add(1);

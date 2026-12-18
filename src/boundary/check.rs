@@ -35,6 +35,7 @@ pub fn check(
     counterexamples.extend(condition_violations(manifest, boundary));
     counterexamples.extend(limit_violations(manifest, boundary));
     counterexamples.extend(trace_format_violations(manifest, boundary));
+    counterexamples.extend(persistence_violations(manifest, boundary));
 
     CheckOutcome { counterexamples }
 }
@@ -215,6 +216,31 @@ fn limit_violations(manifest: &Manifest<Draft>, boundary: &Boundary) -> Vec<Coun
         }
     }
     out
+}
+
+fn persistence_violations(manifest: &Manifest<Draft>, boundary: &Boundary) -> Vec<Counterexample> {
+    let Some(max) = boundary.max_persistence.as_deref() else {
+        return Vec::new();
+    };
+    let Some(context) = &manifest.context else {
+        return Vec::new();
+    };
+    let rank = |value: &str| match value {
+        "none" => 0,
+        "session" => 1,
+        "persistent" => 2,
+        _ => 3,
+    };
+    let got = context.memory.persistence.as_str();
+    if rank(got) <= rank(max) {
+        return Vec::new();
+    }
+    vec![Counterexample {
+        kind: "context".to_owned(),
+        detail: format!("persistence:{got}>{max}"),
+        path: "context.memory.persistence".to_owned(),
+        fix: format!("persistence を {max} 以下にしてください。"),
+    }]
 }
 
 fn trace_format_violations(manifest: &Manifest<Draft>, boundary: &Boundary) -> Vec<Counterexample> {

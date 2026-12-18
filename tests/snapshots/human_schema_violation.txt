@@ -2,7 +2,7 @@ $ kekkai validate
 exit: 2
 --- stdout ---
 --- stderr ---
-宣言: harness.yaml (sha256:06bf57f5d787...)
+宣言: harness.yaml (sha256:175c20e0b239...)
 
 スキーマ違反:
     場所: tools[0].input_trsut (harness.yaml:47:5)

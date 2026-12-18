@@ -2,7 +2,7 @@ $ kekkai validate
 exit: 1
 --- stdout ---
 --- stderr ---
-宣言: harness.yaml (sha256:68a6b650ba58...)
+宣言: harness.yaml (sha256:864fa55f33c5...)
 
 検査エラー:
   [HARNESS-E009] 宣言内の名前参照が解決できません

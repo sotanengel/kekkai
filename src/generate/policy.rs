@@ -22,6 +22,26 @@ struct PolicyDocument<'a> {
     enforcement_runtime: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     observability: Option<ObservabilityPolicy<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<IdentityPolicy<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<ContextPolicy<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hooks: Vec<&'a str>,
+}
+
+#[derive(Serialize)]
+struct IdentityPolicy<'a> {
+    agent: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on_behalf_of: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct ContextPolicy<'a> {
+    persistence: &'a str,
+    untrusted_write: &'a str,
+    on_rollback: &'a str,
 }
 
 #[derive(Serialize)]
@@ -65,6 +85,18 @@ struct ObservabilityPolicy<'a> {
 struct CredentialToolMapping<'a> {
     credential: &'a str,
     tools: Vec<&'a str>,
+}
+
+fn hook_names(manifest: &Manifest<Draft>) -> Vec<&str> {
+    let Some(hooks) = &manifest.hooks else {
+        return Vec::new();
+    };
+    hooks
+        .pre_tool_call
+        .iter()
+        .chain(hooks.post_tool_call.iter())
+        .map(|argv| argv.program.as_str())
+        .collect()
 }
 
 fn observability_policy(obs: &crate::manifest::model::Observability) -> ObservabilityPolicy<'_> {
@@ -193,6 +225,19 @@ pub(super) fn render(manifest: &Manifest<Draft>) -> String {
             .and_then(|obs| obs.enforcement_runtime.as_ref())
             .map(crate::manifest::interpolation::Text::as_str),
         observability,
+        identity: manifest.identity.as_ref().map(|identity| IdentityPolicy {
+            agent: identity.agent.as_str(),
+            on_behalf_of: identity
+                .on_behalf_of
+                .as_ref()
+                .map(crate::manifest::interpolation::Text::as_str),
+        }),
+        context: manifest.context.as_ref().map(|context| ContextPolicy {
+            persistence: context.memory.persistence.as_str(),
+            untrusted_write: context.memory.untrusted_write.as_str(),
+            on_rollback: context.session_state.on_rollback.as_str(),
+        }),
+        hooks: hook_names(manifest),
     };
     // Stable key order via serde_json::to_string then we rely on struct field order.
     let mut text = match serde_json::to_string_pretty(&doc) {

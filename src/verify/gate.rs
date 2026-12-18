@@ -59,11 +59,11 @@ impl RequiredSuites {
 pub fn required_suites(diff: &CapabilityDiff, eval_required_on_increase: bool) -> RequiredSuites {
     if diff.has_permission_increase() {
         RequiredSuites {
-            policy: diff.has_tool_identity_change(),
+            policy: diff.requires_policy_for_identity(),
             injection: true,
             eval: eval_required_on_increase,
         }
-    } else if diff.has_tool_identity_change() || diff.is_permission_decrease_only() {
+    } else if diff.requires_policy_for_identity() || diff.is_permission_decrease_only() {
         RequiredSuites {
             policy: true,
             injection: false,
@@ -166,6 +166,7 @@ impl PlanForVerify {
                     to: change.to.clone(),
                 })
                 .collect(),
+            model_identity: None,
         }
     }
 }
@@ -193,6 +194,7 @@ mod tests {
             added: vec![Capability::new("tool:x:read")],
             removed: vec![],
             tool_identity: vec![],
+            model_identity: None,
         };
         assert_eq!(
             required_suites(&diff, false),
@@ -222,6 +224,7 @@ mod tests {
                 from: "version=1.0.0".to_owned(),
                 to: "version=1.4.0".to_owned(),
             }],
+            model_identity: None,
         };
         assert_eq!(
             required_suites(&diff, true),
@@ -239,6 +242,7 @@ mod tests {
             added: vec![],
             removed: vec![Capability::new("tool:x:read")],
             tool_identity: vec![],
+            model_identity: None,
         };
         assert_eq!(
             required_suites(&diff, true),

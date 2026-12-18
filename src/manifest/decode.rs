@@ -79,6 +79,9 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
             "boundary",
             "waivers",
             "observability",
+            "context",
+            "identity",
+            "hooks",
         ],
     )?;
     f.take("apiVersion");
@@ -110,6 +113,12 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
         .take("observability")
         .map(|node| observability(&node))
         .transpose()?;
+    let context = f
+        .take("context")
+        .map(|node| context_decl(&node))
+        .transpose()?;
+    let identity = f.take("identity").map(|node| identity(&node)).transpose()?;
+    let hooks = f.take("hooks").map(|node| hooks(&node)).transpose()?;
     f.finish()?;
 
     Ok(Manifest {
@@ -124,7 +133,140 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
         boundary,
         waivers,
         observability,
+        context,
+        identity,
+        hooks,
     })
+}
+
+fn context_decl(field: &Field<'_>) -> Result<crate::manifest::model::Context, SchemaError> {
+    use crate::manifest::model::{
+        Context, MemoryBoundary, OnRollback, Persistence, SessionState, UntrustedWrite,
+    };
+    let mut f = Fields::of(field, &["memory", "session_state"])?;
+    let memory = match f.take("memory") {
+        Some(node) => memory_boundary(&node)?,
+        None => MemoryBoundary {
+            persistence: Persistence::Session,
+            path: None,
+            retention: None,
+            untrusted_write: UntrustedWrite::Deny,
+        },
+    };
+    let session_state = match f.take("session_state") {
+        Some(node) => session_state(&node)?,
+        None => SessionState {
+            path: None,
+            on_rollback: OnRollback::Keep,
+        },
+    };
+    f.finish()?;
+    Ok(Context {
+        memory,
+        session_state,
+    })
+}
+
+fn memory_boundary(
+    field: &Field<'_>,
+) -> Result<crate::manifest::model::MemoryBoundary, SchemaError> {
+    use crate::manifest::model::{MemoryBoundary, Persistence, UntrustedWrite};
+    let mut f = Fields::of(
+        field,
+        &["persistence", "path", "retention", "untrusted_write"],
+    )?;
+    let persistence: Persistence = f
+        .take("persistence")
+        .map(|node| keyword(&node))
+        .transpose()?
+        .unwrap_or(Persistence::Session);
+    let path = f
+        .take("path")
+        .map(|node| nonempty_text(&node, "./workspace/memory"))
+        .transpose()?;
+    let retention = f
+        .take("retention")
+        .map(|node| parsed(&node, "30d", crate::manifest::values::Duration::parse))
+        .transpose()?;
+    let untrusted_write: UntrustedWrite = f
+        .take("untrusted_write")
+        .map(|node| keyword(&node))
+        .transpose()?
+        .unwrap_or(UntrustedWrite::Deny);
+    if persistence == Persistence::Persistent && retention.is_none() {
+        return Err(f.missing(
+            "retention",
+            "persistence: persistent のとき retention は必須です。".to_owned(),
+            "retention: 30d のように書いてください。".to_owned(),
+        ));
+    }
+    f.finish()?;
+    Ok(MemoryBoundary {
+        persistence,
+        path,
+        retention,
+        untrusted_write,
+    })
+}
+
+fn session_state(field: &Field<'_>) -> Result<crate::manifest::model::SessionState, SchemaError> {
+    use crate::manifest::model::{OnRollback, SessionState};
+    let mut f = Fields::of(field, &["path", "on_rollback"])?;
+    let path = f
+        .take("path")
+        .map(|node| nonempty_text(&node, "./workspace/state"))
+        .transpose()?;
+    let on_rollback: OnRollback = f
+        .take("on_rollback")
+        .map(|node| keyword(&node))
+        .transpose()?
+        .unwrap_or(OnRollback::Keep);
+    f.finish()?;
+    Ok(SessionState { path, on_rollback })
+}
+
+fn identity(field: &Field<'_>) -> Result<crate::manifest::model::Identity, SchemaError> {
+    use crate::manifest::model::Identity;
+    let mut f = Fields::of(field, &["agent", "on_behalf_of"])?;
+    let agent = nonempty_text(
+        &f.require("agent", "agent: agent:doc-summarizer")?,
+        "agent:doc-summarizer",
+    )?;
+    let on_behalf_of = f
+        .take("on_behalf_of")
+        .map(|node| nonempty_text(&node, "team:platform"))
+        .transpose()?;
+    f.finish()?;
+    Ok(Identity {
+        agent,
+        on_behalf_of,
+    })
+}
+
+fn hooks(field: &Field<'_>) -> Result<crate::manifest::model::Hooks, SchemaError> {
+    use crate::manifest::model::Hooks;
+    let mut f = Fields::of(field, &["pre_tool_call", "post_tool_call"])?;
+    let pre_tool_call = optional_list(f.take("pre_tool_call"), command_spec_argv)?;
+    let post_tool_call = optional_list(f.take("post_tool_call"), command_spec_argv)?;
+    f.finish()?;
+    Ok(Hooks {
+        pre_tool_call,
+        post_tool_call,
+    })
+}
+
+fn command_spec_argv(field: &Field<'_>) -> Result<crate::manifest::model::Argv, SchemaError> {
+    match command_spec(field)? {
+        crate::manifest::model::CommandSpec::Argv(argv) => Ok(argv),
+        crate::manifest::model::CommandSpec::Shell(_) => Err(invalid(
+            field,
+            Invalid {
+                reason: "hook command は配列で書いてください。文字列はシェル経由になります。"
+                    .to_owned(),
+                fix: "[\"./hooks/pre-tool-call.sh\"] のように配列で書いてください。".to_owned(),
+            },
+        )),
+    }
 }
 
 fn observability(field: &Field<'_>) -> Result<crate::manifest::model::Observability, SchemaError> {

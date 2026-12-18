@@ -525,6 +525,20 @@ pub(super) fn e007(input: Input<'_>) -> Vec<Diagnostic> {
             out.push(d);
         }
     }
+    if let Some(ctx) = &input.manifest.context
+        && ctx.memory.untrusted_write == crate::manifest::model::UntrustedWrite::Allow
+        && !senders.is_empty()
+    {
+        out.push(Diagnostic::new(
+            RuleId::UntrustedReaderWithExternalSender,
+            FieldPath::root()
+                .field("context")
+                .field("memory")
+                .field("untrusted_write"),
+            "untrusted_write: allow と、承認なしの外部送信toolが同居しています。",
+            "untrusted_write: deny にするか、外部送信toolに approval: required を付けてください。",
+        ));
+    }
     out
 }
 
@@ -1135,7 +1149,31 @@ pub(super) fn e011_shell_tokens(input: Input<'_>) -> Vec<Diagnostic> {
             ));
         }
     }
+    if let Some(hooks) = &input.manifest.hooks {
+        for (label, commands) in [
+            ("pre_tool_call", &hooks.pre_tool_call),
+            ("post_tool_call", &hooks.post_tool_call),
+        ] {
+            for argv in commands {
+                let mut parts = Vec::with_capacity(argv.args.len().saturating_add(1));
+                parts.push(argv.program.as_str());
+                parts.extend(argv.args.iter().map(Text::as_str));
+                if argv_executes_code(&parts) || hook_path_escapes(argv.program.as_str()) {
+                    out.push(Diagnostic::new(
+                        RuleId::ShellCommand,
+                        FieldPath::root().field("hooks").field(label),
+                        format!("hook {label} の command が宣言の範囲を超える実行です。"),
+                        "プロジェクト内のプログラムを配列で指定してください。",
+                    ));
+                }
+            }
+        }
+    }
     out
+}
+
+fn hook_path_escapes(program: &str) -> bool {
+    program.contains("..") || is_dangerous_mount(program)
 }
 
 // Silence unused import if Text pieces unused in some builds.
@@ -1578,6 +1616,19 @@ pub(super) fn w018_traces_disabled(input: Input<'_>) -> Vec<Diagnostic> {
             .field("format"),
         "observability.traces.format が none です。実行時のtraceが残りません。",
         "format: otel または jsonl を検討してください。boundaryで none を禁止できます。",
+    )]
+}
+
+/// W019: identity is absent.
+pub(super) fn w019_identity_undeclared(input: Input<'_>) -> Vec<Diagnostic> {
+    if input.manifest.identity.is_some() {
+        return Vec::new();
+    }
+    vec![Diagnostic::new(
+        RuleId::IdentityUndeclared,
+        FieldPath::root().field("identity"),
+        "identity がありません。誰の権限で動くかが宣言されていません。",
+        "identity:\n  agent: agent:doc-summarizer\n  on_behalf_of: team:platform\nを追加してください。",
     )]
 }
 

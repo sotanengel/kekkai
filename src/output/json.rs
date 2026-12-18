@@ -200,6 +200,7 @@ pub fn version(options: Options) -> Rendered {
 struct PlanDocument<'a> {
     schema_version: u32,
     command: &'static str,
+    threat: &'static str,
     manifest: Option<String>,
     manifest_hash: Option<ManifestHash>,
     status: Status,
@@ -352,6 +353,7 @@ pub fn plan(report: &crate::commands::plan::Report, options: Options) -> Rendere
     document(&PlanDocument {
         schema_version: SCHEMA_VERSION,
         command: "plan",
+        threat: "shared-kernel。敵対的コードの escape は保証しない。",
         manifest: report.file.as_ref().map(|file| file.display().to_string()),
         manifest_hash: report.hash,
         status,
@@ -1035,7 +1037,7 @@ mod tests {
         assert_eq!(doc["manifest"], "harness.yaml");
         assert_eq!(
             doc["manifest_hash"],
-            "sha256:6e6a419af81f254504a8349dd6471cbc4303e83252b51128550883d0ac72484d"
+            "sha256:2c93212353e9391683c656e7a61c8b8b579aafbc2503f0447c319ff32a89fe7b"
         );
         assert_eq!(doc["status"], "pass");
         assert_eq!(doc["checks"], json!([]));
@@ -1064,7 +1066,7 @@ mod tests {
         let doc = document(&render(BROKEN, Options::default()));
         assert_eq!(doc["status"], "fail");
         assert_eq!(doc["summary"]["errors"], 8);
-        assert_eq!(doc["summary"]["warnings"], 6);
+        assert_eq!(doc["summary"]["warnings"], 7);
         let checks = doc["checks"].as_array().unwrap();
         let shell = checks
             .iter()

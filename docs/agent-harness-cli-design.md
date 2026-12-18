@@ -1050,7 +1050,7 @@ MVPの既定は、自前の有限集合subset判定を土台にし、conditions�
 2. **ツール名**: 本書では仮に`harness`と呼ぶ。正式名称とコマンド名。
 3. **egress proxyの実装**: 自前実装か、既存OSS（Envoy、mitmproxy等）の設定生成か。自前は制御しやすいが保守が増える。
 4. **承認ゲートのMVP範囲**: 記録と待機のみか、Slack通知まで含めるか。
-5. **workspaceのrollback**: 版切替時にworkspaceのスナップショットを取るか、データは常に現行を残すか。
+5. **workspaceのrollback**: 決定済み（2026-12-18）。`context.session_state.on_rollback` の既定は `keep`。kekkaiは利用者のworkspaceとmemoryを消さない。`snapshot` と `discard` はランタイムへの宣言であり、このCLIはファイルを削除しない。
 6. **scope検査の深さ**: boundaryのscopeパターン包含（§5.4）に加え、既知サービス（GitHub、Slack、Google）のスコープ辞書を持つか。
 7. **ライセンスと公開範囲**: 社内利用のみか、OSS公開を前提にするか。公開する場合は宣言スキーマの安定化方針が変わる。
 8. **boundaryの所有と統治**: boundary.yamlの所有者を誰にし、変更承認をどう回すか。リポジトリ内のCODEOWNERSで分けるか、別リポジトリから参照するか。E013がwaiver不可である以上、boundary変更の経路が運用の要になる。

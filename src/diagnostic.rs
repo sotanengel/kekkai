@@ -103,6 +103,8 @@ pub enum RuleId {
     ToolIdentityUnpinned,
     /// W018: traces are explicitly disabled.
     TracesDisabled,
+    /// W019: identity is not declared.
+    IdentityUndeclared,
 }
 
 impl RuleId {
@@ -142,6 +144,7 @@ impl RuleId {
         Self::CostLimitTooLow,
         Self::ToolIdentityUnpinned,
         Self::TracesDisabled,
+        Self::IdentityUndeclared,
     ];
 
     /// The ID without the prefix, such as `E008`.
@@ -182,6 +185,7 @@ impl RuleId {
             Self::CostLimitTooLow => "W016",
             Self::ToolIdentityUnpinned => "W017",
             Self::TracesDisabled => "W018",
+            Self::IdentityUndeclared => "W019",
         }
     }
 
@@ -206,7 +210,8 @@ impl RuleId {
             | Self::DuplicateEgress
             | Self::CostLimitTooLow
             | Self::ToolIdentityUnpinned
-            | Self::TracesDisabled => Severity::Warning,
+            | Self::TracesDisabled
+            | Self::IdentityUndeclared => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -255,6 +260,7 @@ impl RuleId {
             Self::CostLimitTooLow => "コスト上限が極端に小さい値です",
             Self::ToolIdentityUnpinned => "toolのversionもdigestもありません",
             Self::TracesDisabled => "トレース出力が無効です",
+            Self::IdentityUndeclared => "identityが宣言されていません",
         }
     }
 
@@ -343,7 +349,7 @@ mod tests {
         let codes: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.code()).collect();
         let expected: Vec<String> = (1..=16)
             .map(|n| format!("E{n:03}"))
-            .chain((1..=18).map(|n| format!("W{n:03}")))
+            .chain((1..=19).map(|n| format!("W{n:03}")))
             .collect();
         assert_eq!(codes, expected);
         assert_eq!(codes.iter().collect::<HashSet<_>>().len(), codes.len());

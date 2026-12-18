@@ -60,7 +60,41 @@ fn decode(root: &Node) -> Result<Boundary, SchemaError> {
         conditions,
         limits,
         traces_allow_formats,
+        max_persistence: match find(entries, "context") {
+            Some(node) => decode_max_persistence(node, &path.field("context"))?,
+            None => None,
+        },
     })
+}
+
+fn decode_max_persistence(node: &Node, path: &FieldPath) -> Result<Option<String>, SchemaError> {
+    let Value::Mapping(entries) = &node.value else {
+        return Err(SchemaError::new(
+            SchemaErrorKind::TypeMismatch,
+            path.clone(),
+            Some(node.location),
+            "context はマッピングで書いてください。",
+            "context:\n  memory:\n    max_persistence: session",
+        ));
+    };
+    let Some(memory) = find(entries, "memory") else {
+        return Ok(None);
+    };
+    let Value::Mapping(memory_entries) = &memory.value else {
+        return Err(SchemaError::new(
+            SchemaErrorKind::TypeMismatch,
+            path.field("memory"),
+            Some(memory.location),
+            "memory はマッピングで書いてください。",
+            "memory:\n  max_persistence: session",
+        ));
+    };
+    match find(memory_entries, "max_persistence") {
+        Some(value) => Ok(Some(
+            scalar_str(value, &path.field("memory").field("max_persistence"))?.to_owned(),
+        )),
+        None => Ok(None),
+    }
 }
 
 fn decode_trace_formats(node: &Node, path: &FieldPath) -> Result<Vec<String>, SchemaError> {

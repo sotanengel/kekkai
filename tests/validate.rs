@@ -55,7 +55,7 @@ fn safe_example_passes_naming_the_file_and_its_hash_first() {
     let stdout = stdout_of(&assert);
     assert_eq!(
         stdout.lines().next(),
-        Some("宣言: harness.yaml (sha256:6e6a419af81f...)"),
+        Some("宣言: harness.yaml (sha256:2c93212353e9...)"),
         "{stdout}"
     );
     assert!(
