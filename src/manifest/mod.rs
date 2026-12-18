@@ -126,7 +126,7 @@ mod tests {
             (
                 "  - name: slack-bot-token",
                 "  - name: anthropic-api-key",
-                68,
+                69,
             ),
         ] {
             let err = parse_manifest_bytes(SAFE.replacen(from, to, 1).as_bytes()).unwrap_err();

@@ -30,10 +30,20 @@ exit: 1
     理由: permissions.irreversible=true ですが tool slack-send の approval が required ではありません。
     修正: approval: required を追加してください。
 
+  [HARNESS-E018] egress-proxy の preset が無い、または使えません
+    場所: credentials[gmail-token].preset (harness.yaml:43:5)
+    理由: credential gmail-token は inject: egress-proxy ですが preset がありません。ヘッダ形式の既定値はありません。
+    修正: preset: claude-code のように組み込み名を書くか、proxy_presets で独自APIを宣言してください。向け替えできない鍵は inject: env です。
+
   [HARNESS-E003] credentialのスコープが広すぎます
     場所: credentials[gmail-token].scope (harness.yaml:46:5)
     理由: credential gmail-token の scope "gmail:full-access" は広すぎます（admin / *:* / full-access 等）。
     修正: 必要最小限のスコープ文字列に書き換えてください。
+
+  [HARNESS-E018] egress-proxy の preset が無い、または使えません
+    場所: credentials[slack-admin-token].preset (harness.yaml:47:5)
+    理由: credential slack-admin-token は inject: egress-proxy ですが preset がありません。ヘッダ形式の既定値はありません。
+    修正: preset: claude-code のように組み込み名を書くか、proxy_presets で独自APIを宣言してください。向け替えできない鍵は inject: env です。
 
   [HARNESS-E003] credentialのスコープが広すぎます
     場所: credentials[slack-admin-token].scope (harness.yaml:50:5)
@@ -69,7 +79,7 @@ exit: 1
   [HARNESS-W001] credentialを環境変数で注入しています
     場所: credentials[openai-key].inject (harness.yaml:42:5)
     理由: credential openai-key の inject が env です。プロセス環境から読めます。
-    修正: inject: egress-proxy を推奨します。
+    修正: base URL を向け替えられる SDK なら preset 付きの inject: egress-proxy を使い、向け替えできないツールはこの警告を受け入れてください。
 
   [HARNESS-W008] boundaryが設定されていません
     場所: boundary (harness.yaml)
@@ -108,6 +118,9 @@ exit: 1
   合格  [HARNESS-E014] 検査内容: 期限切れのwaiverがあります
   合格  [HARNESS-E015] 検査内容: modelのcredentialがtoolに渡されています
   合格  [HARNESS-E016] 検査内容: egressがプライベート/ループバック/メタデータIPを参照しています
+  合格  [HARNESS-E017] 検査内容: gemini-cli は内部HTTPへの注入に対応していません
+  検出  [HARNESS-E018] 検査内容: egress-proxy の preset が無い、または使えません（2件）
+  合格  [HARNESS-E019] 検査内容: 注入用ポートがホストに公開されています
   検出  [HARNESS-W001] 検査内容: credentialを環境変数で注入しています（1件）
   合格  [HARNESS-W002] 検査内容: long-livedなcredentialがあります
   検出  [HARNESS-W003] 検査内容: イメージのタグがlatestです（1件）
@@ -127,5 +140,6 @@ exit: 1
   合格  [HARNESS-W017] 検査内容: toolのversionもdigestもありません
   合格  [HARNESS-W018] 検査内容: トレース出力が無効です
   検出  [HARNESS-W019] 検査内容: identityが宣言されていません（1件）
+  合格  [HARNESS-W020] 検査内容: Claude Code の直接通信先が egress 許可リストにありません
 
-validate失敗: エラー 8、警告 7。
+validate失敗: エラー 10、警告 7。

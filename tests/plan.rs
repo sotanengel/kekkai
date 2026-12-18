@@ -133,3 +133,105 @@ fn plan_out_writes_json() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn write_and_plan(text: &str) -> (PathBuf, assert_cmd::assert::Assert) {
+    let (dir, file) = temp_project();
+    fs::write(&file, text).unwrap();
+    let assert = kekkai()
+        .args(["plan", "--file"])
+        .arg(&file)
+        .arg("--format")
+        .arg("json")
+        .current_dir(&dir)
+        .assert();
+    (dir, assert)
+}
+
+#[test]
+fn plan_stops_for_gemini_cli_preset() {
+    let text = r"apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: gemini-agent
+model:
+  provider: local
+  name: gemini
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+credentials:
+  - name: gemini-key
+    source: env
+    env: GEMINI_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: gemini-cli
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+    let (dir, assert) = write_and_plan(text);
+    let assert = assert.code(EXIT_FAILURE);
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert!(
+        doc["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check["rule"] == "HARNESS-E017"),
+        "{doc}"
+    );
+    assert!(!dir.join(".harness/releases").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plan_warns_when_claude_code_lacks_direct_anthropic_egress() {
+    let text = r"apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: claude-agent
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    egress:
+      - host: example.com
+        port: 443
+        purpose: model-api
+credentials:
+  - name: anthropic-api-key
+    source: env
+    env: ANTHROPIC_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: claude-code
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+    let (dir, assert) = write_and_plan(text);
+    let assert = assert.success();
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(doc["summary"]["errors"], 0);
+    assert!(
+        doc["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check["rule"] == "HARNESS-W020"),
+        "{doc}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

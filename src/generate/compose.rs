@@ -6,6 +6,9 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::manifest::model::{CredentialSource, Draft, Inject, Manifest};
 
+use super::preset::{self, InjectRoute};
+
+#[allow(clippy::too_many_lines)]
 pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Path) -> String {
     let name = manifest.metadata.name.as_str();
     let image = manifest.runtime.image.text();
@@ -16,7 +19,8 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Pa
         manifest.runtime.filesystem.workspace.path.as_str(),
     );
     let tmp = manifest.runtime.filesystem.tmp_size.to_compose_unit();
-    let has_egress = !manifest.runtime.network.egress.is_empty();
+    let routes = preset::inject_routes(manifest);
+    let has_external = preset::needs_external_network(manifest);
 
     let mut used_targets: HashMap<String, usize> = HashMap::new();
     let mut mounts = String::new();
@@ -34,15 +38,23 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Pa
         );
     }
 
-    let proxy_networks = if has_egress {
+    let proxy_networks = if has_external {
         "      - internal\n      - external\n"
     } else {
         "      - internal\n"
     };
 
-    let agent_env_extras = agent_environment(manifest);
-    let proxy_environment = egress_proxy_environment(manifest);
-    let networks_block = if has_egress {
+    if routes.iter().any(|route| route.codex) {
+        let _ = write!(
+            mounts,
+            "      - type: bind\n        source: ./codex-home/config.toml\n        target: {home}/config.toml\n        read_only: true\n",
+            home = preset::CODEX_HOME,
+        );
+    }
+
+    let agent_env_extras = agent_environment(manifest, &routes);
+    let proxy_environment = egress_proxy_environment(&routes);
+    let networks_block = if has_external {
         "networks:
   internal:
     driver: bridge
@@ -139,12 +151,34 @@ fn normalize_path(path: &Path) -> PathBuf {
     }
 }
 
-fn agent_environment(manifest: &Manifest<Draft>) -> String {
+fn agent_environment(manifest: &Manifest<Draft>, routes: &[InjectRoute]) -> String {
     format!(
-        "{}{}",
+        "{}{}{}",
         agent_credential_environment(manifest),
+        inject_agent_environment(routes),
         observability_environment(manifest)
     )
+}
+
+fn inject_agent_environment(routes: &[InjectRoute]) -> String {
+    let mut out = String::new();
+    let mut wrote_codex_home = false;
+    for route in routes {
+        if let (Some(name), Some(url)) = (&route.base_url_env, &route.base_url) {
+            let _ = writeln!(out, "      {name}: {url}");
+        }
+        let _ = writeln!(
+            out,
+            "      {}: {}",
+            route.placeholder_env,
+            preset::PLACEHOLDER
+        );
+        if route.codex && !wrote_codex_home {
+            wrote_codex_home = true;
+            let _ = writeln!(out, "      CODEX_HOME: {}", preset::CODEX_HOME);
+        }
+    }
+    out
 }
 
 fn observability_environment(manifest: &Manifest<Draft>) -> String {
@@ -193,20 +227,13 @@ fn agent_credential_environment(manifest: &Manifest<Draft>) -> String {
     out
 }
 
-fn egress_proxy_environment(manifest: &Manifest<Draft>) -> String {
+fn egress_proxy_environment(routes: &[InjectRoute]) -> String {
     let mut bindings = Vec::new();
-    for cred in &manifest.credentials {
-        if cred.inject != Inject::EgressProxy {
-            continue;
-        }
-        let CredentialSource::Env { var } = &cred.source else {
-            continue;
-        };
-        let kekkai_name = format!(
-            "KEKKAI_CRED_{}",
-            cred.name.as_str().replace('-', "_").to_ascii_uppercase()
-        );
-        bindings.push(format!("      {kekkai_name}: ${{{}}}\n", var.as_str()));
+    for route in routes {
+        bindings.push(format!(
+            "      {}: ${{{}}}\n",
+            route.kekkai_env, route.source_env
+        ));
     }
     if bindings.is_empty() {
         String::new()
@@ -252,6 +279,28 @@ fn sanitize_name(path: &str) -> String {
     } else {
         out
     }
+}
+
+/// True when the egress-proxy service publishes a host port.
+///
+/// The inject listener (10001) must stay on the internal network. A `ports`
+/// key under `egress-proxy` is the regression this catches.
+#[must_use]
+pub fn proxy_publishes_host_port(compose: &str) -> bool {
+    let mut in_proxy = false;
+    for line in compose.lines() {
+        if line == "  egress-proxy:" {
+            in_proxy = true;
+            continue;
+        }
+        if in_proxy && line.starts_with("  ") && !line.starts_with("   ") && !line.is_empty() {
+            break;
+        }
+        if in_proxy && line.trim_start().starts_with("ports:") {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

@@ -55,11 +55,11 @@ fn safe_example_passes_naming_the_file_and_its_hash_first() {
     let stdout = stdout_of(&assert);
     assert_eq!(
         stdout.lines().next(),
-        Some("宣言: harness.yaml (sha256:2c93212353e9...)"),
+        Some("宣言: harness.yaml (sha256:5ded81922949...)"),
         "{stdout}"
     );
     assert!(
-        stdout.ends_with("validate成功: エラー 0、警告 0。\n"),
+        stdout.ends_with("validate成功: エラー 0、警告 1。\n"),
         "{stdout}"
     );
 }
@@ -258,7 +258,7 @@ fn duplicate_tool_and_credential_names_exit_2() {
         (
             "  - name: slack-bot-token",
             "  - name: anthropic-api-key",
-            "credentials[1].name (harness.yaml:68:5)",
+            "credentials[1].name (harness.yaml:69:5)",
         ),
     ] {
         let text = SAFE.replacen(from, to, 1);
@@ -298,9 +298,15 @@ fn a_broken_reference_exits_1_with_e009() {
 #[test]
 fn m1_acceptance_safe_passes_and_broken_reports_schema_level_errors_only() {
     let doc = json_of(&validate_text(SAFE, &["--format", "json"]).success());
-    assert_eq!(doc["checks"], serde_json::json!([]));
     assert_eq!(doc["summary"]["errors"], 0);
-    assert_eq!(doc["summary"]["warnings"], 0);
+    assert_eq!(doc["summary"]["warnings"], 1);
+    let rules: Vec<&str> = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| check["rule"].as_str().unwrap())
+        .collect();
+    assert_eq!(rules, ["HARNESS-W001"]);
 
     let doc = json_of(&validate_text(BROKEN, &["--format", "json"]).code(EXIT_FAILURE));
     let rules: Vec<&str> = doc["checks"]

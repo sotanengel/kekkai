@@ -9,12 +9,13 @@ use std::collections::HashMap;
 use super::error::{Location, SchemaError, SchemaErrorKind as Kind};
 use super::interpolation::{EnvVarName, Text, require_literal};
 use super::model::{
-    Approval, ApprovalDefault, Approvals, Argv, Backend, BoundaryRef, CommandSpec, Credential,
-    CredentialSource, CredentialSourceKind, Dns, Draft, DraftCostLimits, DraftLimits,
-    DraftTimeLimits, Egress, Eval, Filesystem, FsAccess, Inject, InputTrust, Keyword, Lifetime,
-    LifetimeKind, Manifest, Metadata, Model, Mount, MountMode, Network, NetworkAccess, Provider,
-    Purpose, Resources, Reversibility, Runtime, Scope, Tool, ToolCallLimits, ToolPermissions,
-    ToolSource, ToolSourceKind, Verification, Waiver, Workspace,
+    Approval, ApprovalDefault, Approvals, Argv, BUILTIN_PATH_PREFIXES, Backend, BoundaryRef,
+    CommandSpec, Credential, CredentialSource, CredentialSourceKind, Dns, Draft, DraftCostLimits,
+    DraftLimits, DraftTimeLimits, Egress, Eval, Filesystem, FsAccess, HeaderFormat, Inject,
+    InputTrust, Keyword, Lifetime, LifetimeKind, Manifest, Metadata, Model, Mount, MountMode,
+    Network, NetworkAccess, PresetName, Provider, ProxyPreset, Purpose, Resources, Reversibility,
+    Runtime, Scope, Tool, ToolCallLimits, ToolPermissions, ToolSource, ToolSourceKind,
+    Verification, Waiver, Workspace, parse_header_name, parse_path_prefix, path_prefixes_overlap,
 };
 use super::path::FieldPath;
 use super::values::{ByteSize, Cpus, Date, Duration, Host, Image, Invalid, Name, Port, Url, Usd};
@@ -35,6 +36,7 @@ const DEFAULT_TOOL_CALLS_PER_TASK: u32 = 200;
 /// # Errors
 ///
 /// Returns the first structural schema violation.
+#[allow(clippy::too_many_lines)]
 pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
     let path = FieldPath::root();
     match &root.value {
@@ -73,6 +75,7 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
             "runtime",
             "tools",
             "credentials",
+            "proxy_presets",
             "approvals",
             "limits",
             "verification",
@@ -93,6 +96,9 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
     unique_names(&tools, |t| &t.name, "tools")?;
     let credentials = optional_list(f.take("credentials"), credential)?;
     unique_names(&credentials, |c| &c.name, "credentials")?;
+    let proxy_presets = optional_list(f.take("proxy_presets"), proxy_preset)?;
+    unique_names(&proxy_presets, |preset| &preset.name, "proxy_presets")?;
+    reject_preset_prefix_collisions(&proxy_presets)?;
     let approvals = f
         .take("approvals")
         .map_or_else(|| Ok(default_approvals()), |a| approvals(&a))?;
@@ -127,6 +133,7 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
         runtime,
         tools,
         credentials,
+        proxy_presets,
         approvals,
         limits,
         verification,
@@ -1259,11 +1266,13 @@ fn scope(field: &Field<'_>) -> Result<Scope, SchemaError> {
     nonempty_literal(field, "slack:chat:write").map(Scope)
 }
 
+#[allow(clippy::too_many_lines)]
 fn credential(field: &Field<'_>) -> Result<Credential, SchemaError> {
     let mut f = Fields::of(
         field,
         &[
             "name", "source", "env", "path", "ref", "scope", "lifetime", "max_ttl", "inject",
+            "preset",
         ],
     )?;
     let name = name(
@@ -1350,6 +1359,18 @@ fn credential(field: &Field<'_>) -> Result<Credential, SchemaError> {
         .map(|i| keyword(&i))
         .transpose()?
         .unwrap_or(Inject::EgressProxy);
+    let preset = if inject == Inject::EgressProxy {
+        f.take("preset")
+            .map(|node| preset_name(&node))
+            .transpose()?
+    } else {
+        f.forbid(
+            "preset",
+            "preset は inject: egress-proxy のときだけ書けます。".to_owned(),
+            "preset を削除するか、inject: egress-proxy にしてください。".to_owned(),
+        )?;
+        None
+    };
     f.finish()?;
     Ok(Credential {
         name,
@@ -1357,7 +1378,144 @@ fn credential(field: &Field<'_>) -> Result<Credential, SchemaError> {
         scope,
         lifetime,
         inject,
+        preset,
     })
+}
+
+fn preset_name(field: &Field<'_>) -> Result<PresetName, SchemaError> {
+    let raw = literal(field, "claude-code")?;
+    PresetName::parse(raw).map_err(|err| invalid(field, err))
+}
+
+fn proxy_preset(field: &Field<'_>) -> Result<ProxyPreset, SchemaError> {
+    let mut f = Fields::of(
+        field,
+        &[
+            "name",
+            "header",
+            "format",
+            "upstream",
+            "port",
+            "path_prefix",
+            "base_url_env",
+            "placeholder_env",
+        ],
+    )?;
+    let name_field = f.require("name", "name: my-api")?;
+    let name = name(&name_field, "my-api")?;
+    if PresetName::parse(name.as_str())
+        .ok()
+        .is_some_and(|preset| preset.is_builtin())
+    {
+        return Err(invalid(
+            &name_field,
+            Invalid {
+                reason: format!(
+                    "proxy_presets の名前 \"{name}\" は組み込みプリセットです。再定義はできません。"
+                ),
+                fix: "別の name を使うか、credentials の preset に組み込み名を書いてください。"
+                    .to_owned(),
+            },
+        ));
+    }
+    let header_field = f.require("header", "header: x-api-key")?;
+    let header = parse_header_name(literal(&header_field, "x-api-key")?)
+        .map_err(|err| invalid(&header_field, err))?;
+    let format_field = f.require("format", "format: \"{value}\"")?;
+    let format = HeaderFormat::parse(literal(&format_field, "\"{value}\"")?)
+        .map_err(|err| invalid(&format_field, err))?;
+    let upstream_field = f.require("upstream", "upstream: api.example.com")?;
+    let upstream = Host::parse(text(&upstream_field, "api.example.com")?)
+        .map_err(|err| invalid(&upstream_field, err))?;
+    if upstream.text().as_str().contains('*') {
+        return Err(invalid(
+            &upstream_field,
+            Invalid {
+                reason: format!(
+                    "upstream \"{}\" にワイルドカードは使えません。上流は固定のホスト名です。",
+                    upstream.text().as_str()
+                ),
+                fix: "upstream: api.example.com のようにホスト名を1つ書いてください。".to_owned(),
+            },
+        ));
+    }
+    let port_field = f.require("port", "port: 443")?;
+    let port =
+        Port::from_number(integer(&port_field, "443")?).map_err(|err| invalid(&port_field, err))?;
+    let prefix_field = f.require("path_prefix", "path_prefix: /my-api")?;
+    let path_prefix = parse_path_prefix(literal(&prefix_field, "/my-api")?)
+        .map_err(|err| invalid(&prefix_field, err))?;
+    if BUILTIN_PATH_PREFIXES
+        .iter()
+        .any(|builtin| path_prefixes_overlap(&path_prefix, builtin))
+    {
+        return Err(invalid(
+            &prefix_field,
+            Invalid {
+                reason: format!(
+                    "path_prefix \"{path_prefix}\" は組み込みプリセットの経路と重なります。"
+                ),
+                fix: "path_prefix: /my-api のように、/anthropic と /openai 以外を書いてください。"
+                    .to_owned(),
+            },
+        ));
+    }
+    let base_url_env = env_var_name(
+        &f.require("base_url_env", "base_url_env: MY_API_BASE_URL")?,
+        "MY_API_BASE_URL",
+    )?;
+    let placeholder_env = env_var_name(
+        &f.require("placeholder_env", "placeholder_env: MY_API_KEY")?,
+        "MY_API_KEY",
+    )?;
+    f.finish()?;
+    Ok(ProxyPreset {
+        name,
+        header,
+        format,
+        upstream,
+        port,
+        path_prefix,
+        base_url_env,
+        placeholder_env,
+    })
+}
+
+fn env_var_name(field: &Field<'_>, example: &str) -> Result<EnvVarName, SchemaError> {
+    let raw = literal(field, example)?;
+    EnvVarName::parse(raw).map_err(|reason| {
+        invalid(
+            field,
+            Invalid {
+                reason,
+                fix: format!("{example} のように環境変数名を書いてください。"),
+            },
+        )
+    })
+}
+
+fn reject_preset_prefix_collisions(presets: &[ProxyPreset]) -> Result<(), SchemaError> {
+    for (index, preset) in presets.iter().enumerate() {
+        if let Some(earlier) = presets[..index]
+            .iter()
+            .find(|other| path_prefixes_overlap(&preset.path_prefix, &other.path_prefix))
+        {
+            return Err(SchemaError::new(
+                Kind::InvalidValue,
+                FieldPath::root()
+                    .field("proxy_presets")
+                    .index(index)
+                    .field("path_prefix"),
+                None,
+                format!(
+                    "path_prefix \"{}\" は proxy_presets の \"{}\" （{}）と重なります。",
+                    preset.path_prefix, earlier.name, earlier.path_prefix
+                ),
+                "重ならない path_prefix にしてください。".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn default_approvals() -> Approvals {
@@ -1564,8 +1722,8 @@ mod tests {
     use crate::manifest::interpolation::Text;
     use crate::manifest::model::{
         Approval, ApprovalDefault, Backend, CommandSpec, CredentialSource, Dns, Draft, FsAccess,
-        Inject, InputTrust, Lifetime, Manifest, MountMode, NetworkAccess, Provider, Purpose,
-        Reversibility, Scope, ToolSource,
+        Inject, InputTrust, Lifetime, Manifest, MountMode, NetworkAccess, PresetName, Provider,
+        Purpose, Reversibility, Scope, ToolSource,
     };
     use crate::manifest::parse_manifest;
     use crate::manifest::path::FieldPath;
@@ -1750,11 +1908,15 @@ mod tests {
         assert_eq!(key.scope, Scope("model-api".into()));
         assert_eq!(key.lifetime, Lifetime::Session);
         assert_eq!(key.inject, Inject::EgressProxy);
+        assert_eq!(key.preset, Some(PresetName::ClaudeCode));
         let token = &m.credentials[1];
         assert_eq!(token.scope.0, "slack:chat:write:draft-only");
         assert!(
             matches!(token.lifetime, Lifetime::ShortLived { max_ttl } if max_ttl.seconds() == 3600)
         );
+        assert_eq!(token.inject, Inject::Env);
+        assert_eq!(token.preset, None);
+        assert!(m.proxy_presets.is_empty());
 
         assert_eq!(
             m.approvals.default,
@@ -1887,6 +2049,7 @@ mod tests {
         assert_eq!(m.runtime.network.egress[0].port.get(), 443);
         assert_eq!(m.credentials[0].lifetime, Lifetime::Session);
         assert_eq!(m.credentials[0].inject, Inject::EgressProxy);
+        assert_eq!(m.credentials[0].preset, None);
         assert!(m.verification.eval.unwrap().required_on_permission_increase);
     }
 
@@ -2803,5 +2966,108 @@ mod tests {
                 column: 13
             })
         );
+    }
+
+    fn preset_manifest(extra: &str) -> String {
+        format!(
+            r"apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: preset-agent
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+credentials:
+  - name: custom-key
+    source: env
+    env: CUSTOM_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: my-api
+{extra}limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+"
+        )
+    }
+
+    fn custom_preset_block() -> String {
+        r#"proxy_presets:
+  - name: my-api
+    header: x-api-key
+    format: "{value}"
+    upstream: api.example.com
+    port: 443
+    path_prefix: /my-api
+    base_url_env: MY_API_BASE_URL
+    placeholder_env: MY_API_KEY
+"#
+        .to_owned()
+    }
+
+    #[test]
+    fn custom_proxy_preset_is_read_without_defaults() {
+        let manifest = decode(&preset_manifest(&custom_preset_block()));
+        assert_eq!(manifest.proxy_presets.len(), 1);
+        let preset = &manifest.proxy_presets[0];
+        assert_eq!(preset.name.as_str(), "my-api");
+        assert_eq!(preset.header, "x-api-key");
+        assert_eq!(preset.format.prefix(), "");
+        assert_eq!(preset.format.suffix(), "");
+        assert_eq!(preset.upstream.text().as_str(), "api.example.com");
+        assert_eq!(preset.port.get(), 443);
+        assert_eq!(preset.path_prefix, "/my-api");
+        assert_eq!(preset.base_url_env.as_str(), "MY_API_BASE_URL");
+        assert_eq!(preset.placeholder_env.as_str(), "MY_API_KEY");
+        assert_eq!(
+            manifest.credentials[0].preset,
+            Some(PresetName::Custom(Name::parse("my-api").unwrap()))
+        );
+    }
+
+    #[test]
+    fn builtin_preset_names_cannot_be_redefined() {
+        let block = custom_preset_block().replace("name: my-api", "name: claude-code");
+        assert_error(
+            &preset_manifest(&block),
+            Kind::InvalidValue,
+            "proxy_presets[0].name",
+        );
+    }
+
+    #[test]
+    fn custom_preset_format_must_contain_value_once() {
+        let block = custom_preset_block().replace("format: \"{value}\"", "format: \"Bearer\"");
+        assert_error(
+            &preset_manifest(&block),
+            Kind::InvalidValue,
+            "proxy_presets[0].format",
+        );
+    }
+
+    #[test]
+    fn custom_preset_rejects_a_missing_required_field() {
+        let block = custom_preset_block().replace("    port: 443\n", "");
+        assert_error(
+            &preset_manifest(&block),
+            Kind::MissingField,
+            "proxy_presets[0].port",
+        );
+    }
+
+    #[test]
+    fn preset_is_forbidden_when_inject_is_not_egress_proxy() {
+        let text = preset_manifest(&custom_preset_block()).replace(
+            "    inject: egress-proxy\n    preset: my-api\n",
+            "    inject: env\n    preset: my-api\n",
+        );
+        assert_error(&text, Kind::ForbiddenField, "credentials[0].preset");
     }
 }

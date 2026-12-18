@@ -1037,11 +1037,18 @@ mod tests {
         assert_eq!(doc["manifest"], "harness.yaml");
         assert_eq!(
             doc["manifest_hash"],
-            "sha256:2c93212353e9391683c656e7a61c8b8b579aafbc2503f0447c319ff32a89fe7b"
+            "sha256:5ded819229496570e63c78a06220e6ad2e5bae02576d9b4d43be04cbc91220bd"
         );
         assert_eq!(doc["status"], "pass");
-        assert_eq!(doc["checks"], json!([]));
-        assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 0}));
+        assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 1}));
+        assert!(
+            doc["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|check| check["rule"] == "HARNESS-W001"),
+            "{doc}"
+        );
         assert!(
             doc["rules"]
                 .as_array()
@@ -1065,7 +1072,7 @@ mod tests {
     fn a_manifest_with_findings() {
         let doc = document(&render(BROKEN, Options::default()));
         assert_eq!(doc["status"], "fail");
-        assert_eq!(doc["summary"]["errors"], 8);
+        assert_eq!(doc["summary"]["errors"], 10);
         assert_eq!(doc["summary"]["warnings"], 7);
         let checks = doc["checks"].as_array().unwrap();
         let shell = checks

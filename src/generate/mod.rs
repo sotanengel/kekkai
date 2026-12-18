@@ -1,13 +1,16 @@
 //! Release artifact generation for the Docker backend (§7.1).
 //!
 //! Emits compose, Envoy egress-proxy config, policy.json, and a manifest
-//! snapshot. Credential **values** are never written; only reference names
-//! appear. Envoy injects headers from process environment at runtime
-//! (`Authorization` bearer for `inject: egress-proxy`).
+//! snapshot, and, for Codex, an agent-home `config.toml`. Credential
+//! **values** are never written; only reference names appear. The proxy
+//! overwrites the declared header from its own environment.
 
 mod compose;
 mod envoy;
 mod policy;
+mod preset;
+
+pub use compose::proxy_publishes_host_port;
 
 use std::path::Path;
 
@@ -25,6 +28,8 @@ pub struct Artifacts {
     pub policy_json: String,
     /// `manifest.snapshot.yaml` (exact bytes that were applied).
     pub manifest_snapshot: String,
+    /// `codex-home/config.toml` when a Codex preset is injected.
+    pub codex_config: Option<String>,
 }
 
 /// Builds release artifacts from a typed manifest and the bytes that produced it.
@@ -39,11 +44,13 @@ pub fn artifacts(
     manifest_dir: &Path,
 ) -> Artifacts {
     let header = generated_header(hash);
+    let routes = preset::inject_routes(manifest);
     Artifacts {
         docker_compose: compose::render(manifest, &header, manifest_dir),
         egress_proxy: envoy::render(manifest, &header),
         policy_json: policy::render(manifest),
         manifest_snapshot: manifest_bytes.to_owned(),
+        codex_config: preset::codex_config(&routes),
     }
 }
 
@@ -57,7 +64,7 @@ fn generated_header(hash: ManifestHash) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::artifacts;
+    use super::{artifacts, proxy_publishes_host_port};
     use crate::manifest::hash::ManifestHash;
     use crate::manifest::parse_manifest;
 
@@ -182,23 +189,49 @@ mod tests {
             count_sequence_under(&arts.egress_proxy, "routes").expect("routes key must exist");
         assert_eq!(
             routes,
-            egress_n + 1,
-            "routes must cover each egress host plus the deny-all fallback"
+            egress_n + 2,
+            "CONNECT routes cover each egress host, the CONNECT deny, and the non-CONNECT deny"
         );
         assert!(
             key_is_sibling_of(&arts.egress_proxy, "route_config", "http_filters"),
             "http_filters must sit under typed_config beside route_config"
         );
         assert!(
+            arts.egress_proxy.contains("connect_config: {}"),
+            "CONNECT must be terminated, not proxied upstream"
+        );
+        assert!(
+            arts.egress_proxy
+                .contains("exact: \"api.anthropic.com:443\""),
+            "CONNECT allow match is host and port"
+        );
+        assert!(
             arts.egress_proxy.contains("request_headers_to_add"),
-            "egress-proxy inject must emit request_headers_to_add"
+            "inject route must emit request_headers_to_add"
+        );
+        assert!(
+            arts.egress_proxy.contains("key: x-api-key"),
+            "claude-code injects x-api-key"
         );
         assert!(
             arts.egress_proxy
                 .contains("%ENVIRONMENT(KEKKAI_CRED_ANTHROPIC_API_KEY)%"),
             "header injection must reference Envoy env, not a literal secret"
         );
+        assert!(
+            arts.egress_proxy.contains("request_headers_to_remove:"),
+            "caller credential headers must be removed before overwrite"
+        );
+        assert!(arts.egress_proxy.contains("sni: api.anthropic.com"));
+        assert!(
+            arts.egress_proxy
+                .contains("filename: /etc/ssl/certs/ca-certificates.crt")
+        );
+        assert!(arts.egress_proxy.contains("timeout: 0s"));
+        assert!(arts.egress_proxy.contains("stream_idle_timeout: 0s"));
+        assert!(!arts.egress_proxy.contains("key: Authorization"));
         assert!(!arts.egress_proxy.contains("sk-"));
+        assert!(!arts.egress_proxy.contains("kekkai-placeholder"));
     }
 
     #[test]
@@ -213,12 +246,26 @@ mod tests {
         );
         let compose = &arts.docker_compose;
         assert!(compose.contains("KEKKAI_CRED_ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}"));
-        assert!(compose.contains("KEKKAI_CRED_SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}"));
+        assert!(
+            !compose.contains("KEKKAI_CRED_SLACK_BOT_TOKEN"),
+            "slack has no base-URL preset, so its secret stays off the proxy"
+        );
         assert!(
             !compose.contains("sk-"),
             "credential values must never appear in compose"
         );
+        assert!(
+            !proxy_publishes_host_port(compose),
+            "inject port must not be published on the host"
+        );
         let agent = service_block(compose, "agent").expect("agent service");
+        assert!(agent.contains("ANTHROPIC_BASE_URL: http://egress-proxy:10001/anthropic"));
+        assert!(agent.contains("ANTHROPIC_API_KEY: kekkai-placeholder"));
+        assert!(agent.contains("SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}"));
+        assert!(
+            !agent.contains("ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}"),
+            "the agent must not receive the real Anthropic key"
+        );
         assert!(agent.contains("- internal"));
         assert!(
             !agent.contains("- external"),
@@ -341,11 +388,180 @@ limits:
             "empty egress must not create an external network"
         );
         let routes = count_sequence_under(&arts.egress_proxy, "routes").expect("routes");
-        assert_eq!(routes, 1, "deny-all fallback only");
+        assert_eq!(routes, 2, "CONNECT deny and non-CONNECT deny");
+        assert!(arts.codex_config.is_none());
         assert!(key_is_sibling_of(
             &arts.egress_proxy,
             "route_config",
             "http_filters"
         ));
+    }
+
+    const DUMMY_SECRET: &str = "sk-ant-dummy-kekkai-test";
+
+    fn render_text(text: &str) -> super::Artifacts {
+        let parsed = parse_manifest(text).unwrap();
+        artifacts(
+            &parsed.manifest,
+            text,
+            ManifestHash::of(text.as_bytes()),
+            Path::new(MANIFEST_DIR),
+        )
+    }
+
+    #[test]
+    fn generated_files_do_not_contain_the_dummy_credential() {
+        let text = include_str!("../../tests/fixtures/safe.yaml");
+        let arts = render_text(text);
+        for (name, body) in [
+            ("compose", arts.docker_compose.as_str()),
+            ("envoy", arts.egress_proxy.as_str()),
+            ("policy", arts.policy_json.as_str()),
+            ("snapshot", arts.manifest_snapshot.as_str()),
+        ] {
+            assert!(!body.contains(DUMMY_SECRET), "{name} contains the dummy");
+        }
+        assert!(arts.codex_config.is_none());
+    }
+
+    #[test]
+    fn codex_preset_writes_agent_home_config_not_the_project() {
+        let text = r"
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: codex-agent
+model:
+  provider: openai
+  name: gpt-5
+  credential: openai-key
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    egress:
+      - host: api.openai.com
+        port: 443
+        purpose: model-api
+credentials:
+  - name: openai-key
+    source: env
+    env: OPENAI_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: codex
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+        let arts = render_text(text);
+        let config = arts.codex_config.expect("codex config");
+        assert!(config.contains("openai_base_url = \"http://egress-proxy:10001/openai/v1\""));
+        assert!(!config.contains(DUMMY_SECRET));
+        assert!(!config.contains(".codex/config.toml"));
+        let agent = service_block(&arts.docker_compose, "agent").expect("agent");
+        assert!(agent.contains("CODEX_HOME: /kekkai/codex"));
+        assert!(agent.contains("target: /kekkai/codex/config.toml"));
+        assert!(agent.contains("source: ./codex-home/config.toml"));
+        assert!(agent.contains("OPENAI_API_KEY: kekkai-placeholder"));
+        assert!(!agent.contains(".codex/config.toml"));
+        assert!(arts.egress_proxy.contains("api.openai.com"));
+        assert!(arts.egress_proxy.contains("prefix: \"/openai/\""));
+        assert!(
+            arts.egress_proxy
+                .contains("Bearer %ENVIRONMENT(KEKKAI_CRED_OPENAI_KEY)%")
+        );
+    }
+
+    #[test]
+    fn gemini_preset_does_not_emit_an_internal_http_base_url() {
+        let text = r"
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: gemini-agent
+model:
+  provider: local
+  name: gemini
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+credentials:
+  - name: gemini-key
+    source: env
+    env: GEMINI_API_KEY
+    scope: model-api
+    inject: egress-proxy
+    preset: gemini-cli
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+        let arts = render_text(text);
+        assert!(!arts.docker_compose.contains("egress-proxy:10001"));
+        assert!(!arts.egress_proxy.contains("name: inject"));
+        assert!(arts.codex_config.is_none());
+    }
+
+    #[test]
+    fn custom_preset_upstream_is_fixed_and_headers_are_overwritten() {
+        let text = r#"
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: custom-agent
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+credentials:
+  - name: custom-key
+    source: env
+    env: CUSTOM_TOKEN
+    scope: model-api
+    inject: egress-proxy
+    preset: my-api
+proxy_presets:
+  - name: my-api
+    header: x-api-key
+    format: "Token {value}"
+    upstream: api.example.com
+    port: 443
+    path_prefix: /my-api
+    base_url_env: MY_API_BASE_URL
+    placeholder_env: MY_API_KEY
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+"#;
+        let arts = render_text(text);
+        assert!(arts.egress_proxy.contains("address: api.example.com"));
+        assert!(arts.egress_proxy.contains("sni: api.example.com"));
+        assert!(arts.egress_proxy.contains("prefix: \"/my-api/\""));
+        assert!(
+            arts.egress_proxy
+                .contains("value: \"Token %ENVIRONMENT(KEKKAI_CRED_CUSTOM_KEY)%\"")
+        );
+        assert!(arts.egress_proxy.contains("- authorization"));
+        assert!(arts.egress_proxy.contains("- x-api-key"));
+        let agent = service_block(&arts.docker_compose, "agent").expect("agent");
+        assert!(agent.contains("MY_API_BASE_URL: http://egress-proxy:10001/my-api"));
+        assert!(agent.contains("MY_API_KEY: kekkai-placeholder"));
+        assert!(arts.docker_compose.contains("\n  external:\n"));
+        assert!(!proxy_publishes_host_port(&arts.docker_compose));
     }
 }

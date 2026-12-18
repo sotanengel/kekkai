@@ -65,13 +65,14 @@ credentials:
     scope: model-api
     lifetime: session        # session | short-lived | long-lived
     inject: egress-proxy     # egress-proxy | env | file
+    preset: claude-code
   - name: slack-bot-token
     source: env
     env: SLACK_BOT_TOKEN
     scope: "slack:chat:write:draft-only"
     lifetime: short-lived
     max_ttl: 1h
-    inject: egress-proxy
+    inject: env
 
 approvals:
   default: required-for-irreversible

@@ -15,7 +15,7 @@ use std::fmt;
 
 use super::interpolation::{EnvVarName, Text};
 use super::path::FieldPath;
-use super::values::{ByteSize, Cpus, Date, Duration, Host, Image, Name, Port, Url, Usd};
+use super::values::{ByteSize, Cpus, Date, Duration, Host, Image, Invalid, Name, Port, Url, Usd};
 use crate::diagnostic::RuleId;
 
 /// An enum whose values are spelled as fixed words in the manifest.
@@ -105,6 +105,8 @@ pub struct Manifest<P: Phase> {
     pub tools: Vec<Tool<P>>,
     /// `credentials`; empty by default.
     pub credentials: Vec<Credential>,
+    /// `proxy_presets`; empty by default. Built-in presets are not listed here.
+    pub proxy_presets: Vec<ProxyPreset>,
     /// `approvals`.
     pub approvals: Approvals,
     /// `limits`.
@@ -525,6 +527,212 @@ pub struct Credential {
     pub lifetime: Lifetime,
     /// How the value reaches its user.
     pub inject: Inject,
+    /// Which proxy preset injects this credential. Required by rule
+    /// `HARNESS-E018` when `inject` is `egress-proxy`. Absent otherwise.
+    pub preset: Option<PresetName>,
+}
+
+/// A built-in preset or a name declared under `proxy_presets`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PresetName {
+    /// Claude Code: `ANTHROPIC_BASE_URL` and `x-api-key`.
+    ClaudeCode,
+    /// Codex: agent-home `config.toml` and `Authorization: Bearer`.
+    Codex,
+    /// Gemini CLI. Plan rejects this; internal HTTP is not generated.
+    GeminiCli,
+    /// A name from `proxy_presets`.
+    Custom(Name),
+}
+
+impl PresetName {
+    /// Parses a preset name. Unknown spellings are custom names.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `raw` is not a built-in spelling or a [`Name`].
+    pub fn parse(raw: &str) -> Result<Self, Invalid> {
+        match raw {
+            "claude-code" => Ok(Self::ClaudeCode),
+            "codex" => Ok(Self::Codex),
+            "gemini-cli" => Ok(Self::GeminiCli),
+            other => Name::parse(other).map(Self::Custom),
+        }
+    }
+
+    /// The spelling used in the manifest.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+            Self::GeminiCli => "gemini-cli",
+            Self::Custom(name) => name.as_str(),
+        }
+    }
+
+    /// `true` for `claude-code`, `codex`, and `gemini-cli`.
+    #[must_use]
+    pub fn is_builtin(&self) -> bool {
+        !matches!(self, Self::Custom(_))
+    }
+}
+
+impl fmt::Display for PresetName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// `format` of a custom proxy preset: literal text around a single `{value}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderFormat {
+    prefix: String,
+    suffix: String,
+}
+
+impl HeaderFormat {
+    /// Checks that `raw` contains `{value}` once and no YAML- or
+    /// substitution-sensitive characters.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `raw` cannot be used as a header value template.
+    pub fn parse(raw: &str) -> Result<Self, Invalid> {
+        let Some((prefix, suffix)) = raw.split_once("{value}") else {
+            return Err(Invalid {
+                reason: format!("format \"{raw}\" に {{value}} がありません。"),
+                fix: "format: \"{{value}}\" または format: \"Bearer {{value}}\" のように書いてください。"
+                    .to_owned(),
+            });
+        };
+        if suffix.contains("{value}") {
+            return Err(Invalid {
+                reason: format!("format \"{raw}\" に {{value}} が複数あります。"),
+                fix: "format の中の {{value}} は1つだけにしてください。".to_owned(),
+            });
+        }
+        if !header_format_literal_ok(prefix) || !header_format_literal_ok(suffix) {
+            return Err(Invalid {
+                reason: format!(
+                    "format \"{raw}\" に使えない文字があります。改行、引用符、% は書けません。"
+                ),
+                fix: "format: \"Bearer {{value}}\" のように、{{value}} の前後は表示できる文字だけにしてください。"
+                    .to_owned(),
+            });
+        }
+        Ok(Self {
+            prefix: prefix.to_owned(),
+            suffix: suffix.to_owned(),
+        })
+    }
+
+    /// The text before `{value}`.
+    #[must_use]
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    /// The text after `{value}`.
+    #[must_use]
+    pub fn suffix(&self) -> &str {
+        &self.suffix
+    }
+
+    /// A format whose pieces are already checked. Built-in presets only.
+    #[must_use]
+    pub(crate) fn from_parts(prefix: &str, suffix: &str) -> Self {
+        Self {
+            prefix: prefix.to_owned(),
+            suffix: suffix.to_owned(),
+        }
+    }
+}
+
+fn header_format_literal_ok(text: &str) -> bool {
+    text.chars().all(|c| {
+        c.is_ascii() && !c.is_ascii_control() && !matches!(c, '"' | '\'' | '%' | '\\' | '{' | '}')
+    })
+}
+
+/// A user-declared inject preset. Every field is required; there is no default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyPreset {
+    /// Unique name. Must not be a built-in preset name.
+    pub name: Name,
+    /// Header the proxy sets, such as `x-api-key`.
+    pub header: String,
+    /// How the credential value is written into that header.
+    pub format: HeaderFormat,
+    /// Fixed upstream host. Not taken from the request.
+    pub upstream: Host,
+    /// Fixed upstream port.
+    pub port: Port,
+    /// Path prefix on the inject listener, such as `/my-api`.
+    pub path_prefix: String,
+    /// Agent environment variable that receives the internal base URL.
+    pub base_url_env: EnvVarName,
+    /// Agent environment variable that receives the placeholder key.
+    pub placeholder_env: EnvVarName,
+}
+
+/// Path prefixes owned by built-in presets. Custom presets must not use them.
+pub const BUILTIN_PATH_PREFIXES: &[&str] = &["/anthropic", "/openai"];
+
+/// Checks a custom preset path prefix.
+///
+/// # Errors
+///
+/// Returns why `raw` is not a single absolute prefix.
+pub fn parse_path_prefix(raw: &str) -> Result<String, Invalid> {
+    let ok = raw.starts_with('/')
+        && raw.len() > 1
+        && !raw.ends_with('/')
+        && !raw.contains("//")
+        && raw
+            .split('/')
+            .skip(1)
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_'));
+    if ok {
+        return Ok(raw.to_owned());
+    }
+    Err(Invalid {
+        reason: format!(
+            "path_prefix \"{raw}\" は使えません。先頭が / のパスで、末尾の / や .. は書けません。"
+        ),
+        fix: "path_prefix: /my-api のように書いてください。".to_owned(),
+    })
+}
+
+/// Whether two inject prefixes would capture each other's requests.
+#[must_use]
+pub fn path_prefixes_overlap(left: &str, right: &str) -> bool {
+    let left = format!("{left}/");
+    let right = format!("{right}/");
+    left.starts_with(&right) || right.starts_with(&left)
+}
+
+/// Checks a header name written in a custom preset.
+///
+/// # Errors
+///
+/// Returns why `raw` is not a header name.
+pub fn parse_header_name(raw: &str) -> Result<String, Invalid> {
+    let ok = !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    if ok {
+        return Ok(raw.to_ascii_lowercase());
+    }
+    Err(Invalid {
+        reason: format!("header \"{raw}\" はヘッダ名ではありません。"),
+        fix: "header: x-api-key のように、英数字とハイフンで書いてください。".to_owned(),
+    })
 }
 
 keyword_enum! {
@@ -685,6 +893,7 @@ impl Manifest<Draft> {
             runtime: self.runtime.clone(),
             tools,
             credentials: self.credentials.clone(),
+            proxy_presets: self.proxy_presets.clone(),
             approvals: self.approvals.clone(),
             limits,
             verification: self.verification.clone(),

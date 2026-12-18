@@ -318,6 +318,10 @@ mod tests {
                     RuleId::UnusedOrMisusedCredential,
                     "credentials[1].name".to_owned()
                 ),
+                (
+                    RuleId::CredentialInjectedAsEnv,
+                    "credentials[1].inject".to_owned()
+                ),
             ]
         );
     }
@@ -400,7 +404,7 @@ mod tests {
                     path: FieldPath::root().field("credentials").index(1),
                     label: "credentials[slack-bot-token]".to_owned(),
                     location: Some(Location {
-                        line: 68,
+                        line: 69,
                         column: 5
                     }),
                 },

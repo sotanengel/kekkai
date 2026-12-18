@@ -2,7 +2,7 @@ $ kekkai validate
 exit: 1
 --- stdout ---
 --- stderr ---
-宣言: harness.yaml (sha256:864fa55f33c5...)
+宣言: harness.yaml (sha256:0f2ee16583b6...)
 
 検査エラー:
   [HARNESS-E009] 宣言内の名前参照が解決できません
@@ -38,4 +38,9 @@ exit: 1
     理由: credential anthropic-api-key は宣言されていますが、modelやtoolで使用されていません。
     修正: 不要なcredentialを削除するか、適切なtoolで使用してください。
 
-validate失敗: エラー 3、警告 1。
+  [HARNESS-W001] credentialを環境変数で注入しています
+    場所: credentials[slack-bot-token].inject (harness.yaml:75:5)
+    理由: credential slack-bot-token の inject が env です。プロセス環境から読めます。
+    修正: base URL を向け替えられる SDK なら preset 付きの inject: egress-proxy を使い、向け替えできないツールはこの警告を受け入れてください。
+
+validate失敗: エラー 3、警告 2。
