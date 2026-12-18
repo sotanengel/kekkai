@@ -40,7 +40,9 @@ fn safe_release_artifacts_match_snapshots() {
 }
 
 /// `docker compose config` accepts every shipped sample. Needs the Docker CLI,
-/// not a running daemon. Skips locally when the CLI is absent; CI must have it.
+/// not a running daemon. Linux CI must have the CLI. macOS runners and local
+/// machines without Docker skip the live check; the unit conversion is still
+/// covered by library tests.
 #[test]
 fn docker_compose_config_accepts_samples() {
     let compose_cli = std::process::Command::new("docker")
@@ -48,8 +50,8 @@ fn docker_compose_config_accepts_samples() {
         .output();
     let Ok(output) = compose_cli else {
         assert!(
-            std::env::var_os("CI").is_none(),
-            "docker compose is required in CI"
+            std::env::var("RUNNER_OS").ok().as_deref() != Some("Linux"),
+            "docker compose is required on Linux CI"
         );
         eprintln!("skipping docker compose config: docker CLI not available");
         return;
