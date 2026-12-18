@@ -1040,13 +1040,21 @@ mod tests {
             "sha256:5ded819229496570e63c78a06220e6ad2e5bae02576d9b4d43be04cbc91220bd"
         );
         assert_eq!(doc["status"], "pass");
-        assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 1}));
+        assert_eq!(doc["summary"], json!({"errors": 0, "warnings": 2}));
         assert!(
             doc["checks"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|check| check["rule"] == "HARNESS-W001"),
+            "{doc}"
+        );
+        assert!(
+            doc["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|check| check["rule"] == "HARNESS-W022"),
             "{doc}"
         );
         assert!(
@@ -1073,7 +1081,7 @@ mod tests {
         let doc = document(&render(BROKEN, Options::default()));
         assert_eq!(doc["status"], "fail");
         assert_eq!(doc["summary"]["errors"], 10);
-        assert_eq!(doc["summary"]["warnings"], 7);
+        assert_eq!(doc["summary"]["warnings"], 8);
         let checks = doc["checks"].as_array().unwrap();
         let shell = checks
             .iter()

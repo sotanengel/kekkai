@@ -634,4 +634,46 @@ limits:
             );
         }
     }
+
+    #[test]
+    fn policy_publishes_the_approval_record_contract_and_hook_argument_hash() {
+        let text = r#"
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: hooks
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+hooks:
+  pre_tool_call:
+    - ["guard", "--check", "send"]
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+"#;
+        let arts = render_text(text);
+        let doc: serde_json::Value = serde_json::from_str(&arts.policy_json).unwrap();
+        assert_eq!(doc["schema_version"], 2);
+        assert_eq!(doc["approval_record"]["effect_binding"]["hash"], "sha256");
+        assert_eq!(
+            doc["approval_record"]["effect_binding"]["fields"],
+            serde_json::json!(["tool", "destination", "args"])
+        );
+        assert_eq!(doc["approval_record"]["arguments"], "hash");
+        let expected = crate::approval_record::sha256_hex(
+            crate::approval_record::canonical_json(&serde_json::json!(["--check", "send"]))
+                .as_bytes(),
+        );
+        assert_eq!(doc["hooks"][0]["program"], "guard");
+        assert_eq!(doc["hooks"][0]["args_sha256"], expected);
+        assert!(!arts.policy_json.contains("--check"));
+    }
 }

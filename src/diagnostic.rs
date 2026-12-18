@@ -113,6 +113,9 @@ pub enum RuleId {
     IdentityUndeclared,
     /// W020: Claude Code may call `api.anthropic.com` outside the inject route.
     ClaudeDirectEgressMissing,
+    /// W022: approvals are on, but audit records of them are not declared.
+    /// W021 is reserved for a missing observability block.
+    ApprovalAuditMissing,
 }
 
 impl RuleId {
@@ -157,6 +160,7 @@ impl RuleId {
         Self::TracesDisabled,
         Self::IdentityUndeclared,
         Self::ClaudeDirectEgressMissing,
+        Self::ApprovalAuditMissing,
     ];
 
     /// The ID without the prefix, such as `E008`.
@@ -202,6 +206,7 @@ impl RuleId {
             Self::TracesDisabled => "W018",
             Self::IdentityUndeclared => "W019",
             Self::ClaudeDirectEgressMissing => "W020",
+            Self::ApprovalAuditMissing => "W022",
         }
     }
 
@@ -228,7 +233,8 @@ impl RuleId {
             | Self::ToolIdentityUnpinned
             | Self::TracesDisabled
             | Self::IdentityUndeclared
-            | Self::ClaudeDirectEgressMissing => Severity::Warning,
+            | Self::ClaudeDirectEgressMissing
+            | Self::ApprovalAuditMissing => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -284,6 +290,7 @@ impl RuleId {
             Self::ClaudeDirectEgressMissing => {
                 "Claude Code の直接通信先が egress 許可リストにありません"
             }
+            Self::ApprovalAuditMissing => "承認の記録先が宣言されていません",
         }
     }
 
@@ -370,10 +377,12 @@ mod tests {
     #[test]
     fn every_rule_of_the_design_document_has_a_unique_id() {
         let codes: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.code()).collect();
-        let expected: Vec<String> = (1..=19)
+        let mut expected: Vec<String> = (1..=19)
             .map(|n| format!("E{n:03}"))
             .chain((1..=20).map(|n| format!("W{n:03}")))
             .collect();
+        // W021 is reserved for a missing observability declaration.
+        expected.push("W022".to_owned());
         assert_eq!(codes, expected);
         assert_eq!(codes.iter().collect::<HashSet<_>>().len(), codes.len());
     }

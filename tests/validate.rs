@@ -59,7 +59,7 @@ fn safe_example_passes_naming_the_file_and_its_hash_first() {
         "{stdout}"
     );
     assert!(
-        stdout.ends_with("validate成功: エラー 0、警告 1。\n"),
+        stdout.ends_with("validate成功: エラー 0、警告 2。\n"),
         "{stdout}"
     );
 }
@@ -299,14 +299,14 @@ fn a_broken_reference_exits_1_with_e009() {
 fn m1_acceptance_safe_passes_and_broken_reports_schema_level_errors_only() {
     let doc = json_of(&validate_text(SAFE, &["--format", "json"]).success());
     assert_eq!(doc["summary"]["errors"], 0);
-    assert_eq!(doc["summary"]["warnings"], 1);
+    assert_eq!(doc["summary"]["warnings"], 2);
     let rules: Vec<&str> = doc["checks"]
         .as_array()
         .unwrap()
         .iter()
         .map(|check| check["rule"].as_str().unwrap())
         .collect();
-    assert_eq!(rules, ["HARNESS-W001"]);
+    assert_eq!(rules, ["HARNESS-W001", "HARNESS-W022"]);
 
     let doc = json_of(&validate_text(BROKEN, &["--format", "json"]).code(EXIT_FAILURE));
     let rules: Vec<&str> = doc["checks"]

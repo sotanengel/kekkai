@@ -6,6 +6,7 @@
 //! it directly.
 
 pub mod app;
+pub mod approval_record;
 pub mod backend;
 pub mod boundary;
 pub mod capability;

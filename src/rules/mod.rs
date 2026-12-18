@@ -214,6 +214,11 @@ pub const RULES: &[Rule] = &[
         stage: Stage::Lint,
         check: lint::w020_claude_direct_egress,
     },
+    Rule {
+        id: RuleId::ApprovalAuditMissing,
+        stage: Stage::Lint,
+        check: lint::w022_approval_audit_missing,
+    },
 ];
 
 /// The distinct rules [`check`] runs, in ID order.
@@ -257,6 +262,7 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::TracesDisabled,
     RuleId::IdentityUndeclared,
     RuleId::ClaudeDirectEgressMissing,
+    RuleId::ApprovalAuditMissing,
 ];
 
 /// Result of running every rule and applying waivers.
@@ -647,6 +653,55 @@ limits:
                 .findings
                 .iter()
                 .any(|d| d.rule == RuleId::ClaudeDirectEgressMissing),
+            "{:?}",
+            result.findings
+        );
+    }
+
+    #[test]
+    fn approvals_without_an_audit_record_warn_w022() {
+        let parsed = parse_manifest(MINIMAL).unwrap();
+        let result = check(&parsed.manifest);
+        let warning = result
+            .findings
+            .iter()
+            .find(|finding| finding.rule == RuleId::ApprovalAuditMissing)
+            .expect("W022");
+        assert!(
+            warning.message.contains("残りません"),
+            "{}",
+            warning.message
+        );
+        assert!(
+            warning.fix.contains("include: [approvals]"),
+            "{}",
+            warning.fix
+        );
+        let disabled = format!("{MINIMAL}\napprovals:\n  default: none\n");
+        let parsed = parse_manifest(&disabled).unwrap();
+        let result = check(&parsed.manifest);
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.rule == RuleId::ApprovalsDisabled)
+        );
+        assert!(
+            !result
+                .findings
+                .iter()
+                .any(|finding| finding.rule == RuleId::ApprovalAuditMissing)
+        );
+        let recorded = format!(
+            "{MINIMAL}\nobservability:\n  traces:\n    format: jsonl\n  audit:\n    sink: .harness/audit\n    include: [approvals]\n"
+        );
+        let parsed = parse_manifest(&recorded).unwrap();
+        let result = check(&parsed.manifest);
+        assert!(
+            !result
+                .findings
+                .iter()
+                .any(|finding| finding.rule == RuleId::ApprovalAuditMissing),
             "{:?}",
             result.findings
         );
