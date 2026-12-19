@@ -117,6 +117,8 @@ pub enum RuleId {
     ObservabilityMissing,
     /// W022: approvals are on, but audit records of them are not declared.
     ApprovalAuditMissing,
+    /// W023: a hostname CONNECT allow is resolved without the Unbound filter.
+    ConnectDnsUnfiltered,
 }
 
 impl RuleId {
@@ -163,6 +165,7 @@ impl RuleId {
         Self::ClaudeDirectEgressMissing,
         Self::ObservabilityMissing,
         Self::ApprovalAuditMissing,
+        Self::ConnectDnsUnfiltered,
     ];
 
     /// The ID without the prefix, such as `E008`.
@@ -210,6 +213,7 @@ impl RuleId {
             Self::ClaudeDirectEgressMissing => "W020",
             Self::ObservabilityMissing => "W021",
             Self::ApprovalAuditMissing => "W022",
+            Self::ConnectDnsUnfiltered => "W023",
         }
     }
 
@@ -238,7 +242,8 @@ impl RuleId {
             | Self::IdentityUndeclared
             | Self::ClaudeDirectEgressMissing
             | Self::ObservabilityMissing
-            | Self::ApprovalAuditMissing => Severity::Warning,
+            | Self::ApprovalAuditMissing
+            | Self::ConnectDnsUnfiltered => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -296,6 +301,7 @@ impl RuleId {
             }
             Self::ObservabilityMissing => "observabilityが宣言されていません",
             Self::ApprovalAuditMissing => "承認の記録先が宣言されていません",
+            Self::ConnectDnsUnfiltered => "CONNECT の名前解決がフィルタを通りません",
         }
     }
 
@@ -384,7 +390,7 @@ mod tests {
         let codes: Vec<&str> = RuleId::ALL.iter().map(|rule| rule.code()).collect();
         let expected: Vec<String> = (1..=19)
             .map(|n| format!("E{n:03}"))
-            .chain((1..=22).map(|n| format!("W{n:03}")))
+            .chain((1..=23).map(|n| format!("W{n:03}")))
             .collect();
         assert_eq!(codes, expected);
         assert_eq!(codes.iter().collect::<HashSet<_>>().len(), codes.len());

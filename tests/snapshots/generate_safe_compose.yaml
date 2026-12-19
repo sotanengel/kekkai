@@ -29,6 +29,7 @@ services:
         read_only: true
     depends_on:
       - egress-proxy
+      - dns-filter
     environment:
       HTTPS_PROXY: http://egress-proxy:10000
       HTTP_PROXY: http://egress-proxy:10000
@@ -36,6 +37,30 @@ services:
       SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
       ANTHROPIC_BASE_URL: http://egress-proxy:10001/anthropic
       ANTHROPIC_API_KEY: kekkai-placeholder
+  dns-filter:
+    build:
+      context: ./dns-filter
+    image: kekkai-dns-filter:1.26.3-0-deb13u1
+    container_name: kekkai-doc-summarizer-dns
+    user: "65532:65532"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: on-failure
+    networks:
+      internal:
+        ipv4_address: 172.31.210.53
+      external: {}
+    tmpfs:
+      - /tmp
+    volumes:
+      - type: bind
+        source: ./unbound.conf
+        target: /etc/unbound/unbound.conf
+        read_only: true
+    command: ["/usr/sbin/unbound", "-d", "-c", "/etc/unbound/unbound.conf"]
 
   egress-proxy:
     image: envoyproxy/envoy:v1.40.2
@@ -47,8 +72,11 @@ services:
     cap_drop:
       - ALL
     networks:
-      - internal
-      - external
+      internal:
+        ipv4_address: 172.31.210.10
+      external: {}
+    depends_on:
+      - dns-filter
     volumes:
       - type: bind
         source: ./egress-proxy.yaml
@@ -62,5 +90,9 @@ networks:
   internal:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: 172.31.210.0/24
+          gateway: 172.31.210.1
   external:
     driver: bridge

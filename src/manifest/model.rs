@@ -12,6 +12,7 @@
 //! what later stages that act on the manifest take.
 
 use std::fmt;
+use std::net::Ipv4Addr;
 
 use super::interpolation::{EnvVarName, Text};
 use super::path::FieldPath;
@@ -259,6 +260,114 @@ keyword_enum! {
     }
 }
 
+/// An IPv4 network. The address is the network address, with host bits clear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ipv4Cidr {
+    address: Ipv4Addr,
+    prefix_len: u8,
+}
+
+impl Ipv4Cidr {
+    /// Builds a prefix that the caller has already checked.
+    pub(crate) const fn from_parts(address: Ipv4Addr, prefix_len: u8) -> Self {
+        Self {
+            address,
+            prefix_len,
+        }
+    }
+
+    /// First address of the prefix.
+    #[must_use]
+    pub(crate) const fn network(self) -> Ipv4Addr {
+        self.address
+    }
+
+    /// Address Docker reserves as the gateway (`network + 1`).
+    #[must_use]
+    pub(crate) fn gateway(self) -> Ipv4Addr {
+        Ipv4Addr::from(u32::from(self.address).saturating_add(1))
+    }
+
+    /// Last address of the prefix.
+    #[must_use]
+    pub(crate) fn broadcast(self) -> Ipv4Addr {
+        let mask = ipv4_prefix_mask(self.prefix_len);
+        Ipv4Addr::from(u32::from(self.address) | !mask)
+    }
+
+    /// True when `address` is inside this prefix, including the network address.
+    #[must_use]
+    pub(crate) fn contains(self, address: Ipv4Addr) -> bool {
+        let mask = ipv4_prefix_mask(self.prefix_len);
+        u32::from(address) & mask == u32::from(self.address)
+    }
+
+    /// True when the whole prefix sits inside RFC 1918 space.
+    #[must_use]
+    pub(crate) fn is_rfc1918(self) -> bool {
+        const BLOCKS: &[(Ipv4Addr, u8)] = &[
+            (Ipv4Addr::new(10, 0, 0, 0), 8),
+            (Ipv4Addr::new(172, 16, 0, 0), 12),
+            (Ipv4Addr::new(192, 168, 0, 0), 16),
+        ];
+        BLOCKS.iter().any(|(network, prefix)| {
+            self.prefix_len >= *prefix
+                && u32::from(self.address) & ipv4_prefix_mask(*prefix) == u32::from(*network)
+        })
+    }
+}
+
+impl fmt::Display for Ipv4Cidr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.address, self.prefix_len)
+    }
+}
+
+/// Mask with the high `prefix` bits set. Prefixes outside 1..=32 yield 0.
+const fn ipv4_prefix_mask(prefix: u8) -> u32 {
+    if prefix > 0 && prefix <= 32 {
+        u32::MAX << (32 - prefix)
+    } else {
+        0
+    }
+}
+
+/// `runtime.network.dns_filter`. Omitted declarations use the pinned default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsFilter {
+    /// When false, generated clusters do not resolve through Unbound.
+    pub enabled: bool,
+    /// Debian package version installed in the generated image.
+    pub unbound_package: String,
+    /// Internal bridge that holds Unbound and egress-proxy.
+    pub subnet: Ipv4Cidr,
+    /// Unbound's address on [`Self::subnet`].
+    pub unbound_address: Ipv4Addr,
+    /// egress-proxy's address on [`Self::subnet`]. The only Unbound client.
+    pub proxy_address: Ipv4Addr,
+}
+
+impl DnsFilter {
+    /// Pinned Unbound on Debian trixie. Not `latest`.
+    ///
+    /// Bookworm's 1.17.1 does not elide SVCB/HTTPS private hints; that fix
+    /// is in Unbound 1.25.0. trixie-security publishes this package.
+    /// <https://packages.debian.org/trixie/unbound>
+    pub const DEFAULT_PACKAGE: &'static str = "1.26.3-0+deb13u1";
+
+    /// Filter on, package pinned, subnet `172.31.210.0/24`.
+    #[must_use]
+    pub fn pinned_default() -> Self {
+        Self {
+            enabled: true,
+            unbound_package: Self::DEFAULT_PACKAGE.to_owned(),
+            subnet: Ipv4Cidr::from_parts(Ipv4Addr::new(172, 31, 210, 0), 24),
+            unbound_address: Ipv4Addr::new(172, 31, 210, 53),
+            proxy_address: Ipv4Addr::new(172, 31, 210, 10),
+        }
+    }
+}
+
 /// `runtime.network`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Network {
@@ -266,6 +375,8 @@ pub struct Network {
     pub egress: Vec<Egress>,
     /// Name resolution.
     pub dns: Dns,
+    /// Resolver that strips special-purpose answers before CONNECT.
+    pub dns_filter: DnsFilter,
 }
 
 /// Why an egress destination is allowed.

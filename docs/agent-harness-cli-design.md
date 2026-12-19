@@ -920,7 +920,8 @@ MVPでは、テストケースの形式定義と、モックモデル（決定�
 - コスト上限の執行はランタイム依存である。本ツールは上限の宣言必須化と生成物への埋め込みまでを行う。
 - ホストOSやDockerデーモンの侵害は範囲外である。
 - 承認者が内容を正しく判断することは保証しない。承認疲れへの対策（要約表示、差分表示）は将来課題とする。
-- 未対応: CONNECT素通しは解決済みIPを検査しない。許可ホスト名が loopback、private、link-local、メタデータ、CGNAT（100.64.0.0/10）、multicast、broadcast に解決されると、そのアドレスへ接続する。注入リスナーは、接続に選ばれた解決結果がその範囲なら接続前に拒否する。Envoy 1.40.2 はその拒否を追加の Happy Eyeballs アドレスには適用しない（https://github.com/envoyproxy/envoy/issues/48779）。plan時点の名前解決では塞がない。ホスト名の表記ゆれ（末尾ドット、大文字、10進・16進・8進のIP）はplanでE016にする。private IP への接続を宣言で許可する項目は無い。
+- CONNECT と注入の名前解決は Unbound の private-address を通る。loopback、private、link-local、メタデータ、CGNAT（100.64.0.0/10）、multicast、broadcast、IPv4 射影アドレスは応答から除かれてから接続する。IPv6 の特殊用途アドレスは `dns_lookup_family: V4_ONLY` により解決に使わないことで閉じている。Unbound が止まると名前解決は失敗し、許可ホストへも繋がらない（フェイルクローズ）。ホスト名の表記ゆれ（末尾ドット、大文字、10進・16進・8進のIP）はplanでE016にする。private IP への接続を宣言で許可する項目は無い。agent から Unbound への任意名の問い合わせは上流へ届かない。問い合わせを受けるのは egress-proxy の固定 IP /32 だけである。agent と egress-proxy には Compose の `dns` を付けない。agent が名前で辿るのは `egress-proxy` だけで、内部ネットワークの Docker 組み込み DNS が答える。待受 5353 は `CAP_NET_BIND_SERVICE` を足さないための固定で、ホストへは公開しない。サブネットと Unbound、egress-proxy のアドレスは `runtime.network.dns_filter` の `subnet`、`unbound_address`、`proxy_address` で書き換えられ、plan 差分に出る。省略時は `172.31.210.0/24`、`172.31.210.53`、`172.31.210.10` で、既存の宣言は plan エラーにならない。サブネットが衝突すると起動に失敗し、素通しにはしない。
+- 未対応: 許可した名前が特殊用途ではない公開 IP に解決される接続。agent が名前を解かずリテラルの private IP へ proxy を経由せず直接 TCP する経路（コンテナネットワーク分離は別の保証）。503 は上流障害の 503 と応答だけでは区別できない（403 とは区別できる）。Happy Eyeballs の追加アドレスに特殊用途アドレスは残らない。特殊用途以外の CIDR を Envoy 1.40.2 がすり抜ける問題（https://github.com/envoyproxy/envoy/issues/48779）は対象外。agent の外部名解決は、agent が内部ネットワークだけに繋がっていることと、Docker Engine 25.0.5 以降が internal ネットワークの組み込み DNS を外部へ転送しないこと（CVE-2024-29018）に依る。それより古い Engine では agent から任意名の問い合わせが外へ出得る。
 
 ## 10. 拡張性
 

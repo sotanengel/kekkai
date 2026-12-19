@@ -5,9 +5,10 @@ harnessed AI-agent environment from desired-state declarations
 (harness.yaml / boundary.yaml). Misconfigured permissions must fail at
 plan time.
 
-Baseline at commit `dc1eaf7`: 322 tests passing. That count is the
-baseline at that commit, not a live total. Do not reduce the number of
-tests. Add tests as behavior grows.
+Baseline at commit `e374209`: 352 tests passing, plus 12 `docker_runtime`
+tests that are ignored without Docker and passed against a local daemon.
+That count is the baseline at that commit, not a live total. Do not
+reduce the number of tests. Add tests as behavior grows.
 
 If a work instruction is given for the session, follow it. If none is
 given, follow only the invariants in this file. Session instructions
@@ -26,6 +27,14 @@ The egress proxy is the split design, and it is decided:
   `authorization: Bearer`. A custom preset has no default header.
 - TLS termination and CA distribution are not part of the design.
 - FIX-101 (HTTPS to an allowed host did not connect) is fixed.
+
+## DNS filter
+
+CONNECT and inject resolution goes through a pinned Unbound.
+`private-address` removes special-purpose answers before connect.
+IPv6 is unused (`V4_ONLY`). The package version is a fixed default,
+not `latest`, and changes only when the declaration changes. If
+Unbound is down, allowed hosts fail closed.
 
 ## Invariants
 

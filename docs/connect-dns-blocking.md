@@ -1,6 +1,6 @@
 # CONNECT側DNS遮断の比較
 
-この文書は調査と案の提示だけである。実装はしない。設計書§9と生成Envoy先頭コメントの未対応申告は、方式が選ばれて穴が閉じるまで残す。
+採用は (a) Unbound である。実装の細部は生成コードが正で、この文書と食い違う場合は生成コードを優先する。
 
 現状のCONNECTクラスタは `LOGICAL_DNS` で、宣言されたホスト名をそのまま解決する。`:authority` が `host:443` に一致すれば許可し、解決済みIPは見ない。注入側は upstream RBAC が、接続に選ばれたアドレスを特殊用途範囲なら接続前に拒否する。CONNECT終端後の転送は生TCPなので、そのHTTPフィルタは走らない。
 
@@ -43,7 +43,7 @@ Unboundの `private-address` は、公開名の応答から指定プレフィッ
 3. ルート再帰ではなく、上流リゾルバへ転送する。本番の上流は環境のリゾルバ、試験では既存のDNSモック。
 4. CONNECTクラスタと注入クラスタの両方に、c-aresリゾルバを明示する。`resolvers` はUnboundだけを指す。`use_resolvers_as_fallback` は既定のfalseのままにする。falseのとき、列挙したリゾルバがシステムの `/etc/resolv.conf` を置き換える。trueにすると、システムリゾルバが使えるあいだはUnboundを使わず、フィルタが外れる。
 5. `getaddrinfo` リゾルバは使わない。システム解決に戻る。
-6. agentサービスの `dns` もUnboundを指す。Composeの `dns` はコンテナのリゾルバ設定である。agentは既に `HTTPS_PROXY` 経由でCONNECTする。`dns` は、agent自身が名前を引いてproxyを迂回する場合の解決を同じフィルタに載せる。
+6. agent と egress-proxy には Compose の `dns` を付けない。agent が名前で辿るのは `egress-proxy` だけで、これは Docker の組み込み DNS が答える。Unbound の `access-control` は egress-proxy の固定 IP /32 だけを許可する。agent からの任意名は REFUSED になり、上流へ転送しない。
 
 - <https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/network/dns_resolver/cares/v3/cares_dns_resolver.proto>
 - <https://www.envoyproxy.io/docs/envoy/v1.40.2/intro/arch_overview/upstream/dns_resolution>

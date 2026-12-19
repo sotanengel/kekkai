@@ -5,17 +5,19 @@
 //! first structural problem stops decoding.
 
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 
 use super::error::{Location, SchemaError, SchemaErrorKind as Kind};
 use super::interpolation::{EnvVarName, Text, require_literal};
 use super::model::{
     Approval, ApprovalDefault, Approvals, Argv, BUILTIN_PATH_PREFIXES, Backend, BoundaryRef,
-    CommandSpec, Credential, CredentialSource, CredentialSourceKind, Dns, Draft, DraftCostLimits,
-    DraftLimits, DraftTimeLimits, Egress, Eval, Filesystem, FsAccess, HeaderFormat, Inject,
-    InputTrust, Keyword, Lifetime, LifetimeKind, Manifest, Metadata, Model, Mount, MountMode,
-    Network, NetworkAccess, PresetName, Provider, ProxyPreset, Purpose, Resources, Reversibility,
-    Runtime, Scope, Tool, ToolCallLimits, ToolPermissions, ToolSource, ToolSourceKind,
-    Verification, Waiver, Workspace, parse_header_name, parse_path_prefix, path_prefixes_overlap,
+    CommandSpec, Credential, CredentialSource, CredentialSourceKind, Dns, DnsFilter, Draft,
+    DraftCostLimits, DraftLimits, DraftTimeLimits, Egress, Eval, Filesystem, FsAccess,
+    HeaderFormat, Inject, InputTrust, Ipv4Cidr, Keyword, Lifetime, LifetimeKind, Manifest,
+    Metadata, Model, Mount, MountMode, Network, NetworkAccess, PresetName, Provider, ProxyPreset,
+    Purpose, Resources, Reversibility, Runtime, Scope, Tool, ToolCallLimits, ToolPermissions,
+    ToolSource, ToolSourceKind, Verification, Waiver, Workspace, parse_header_name,
+    parse_path_prefix, path_prefixes_overlap,
 };
 use super::path::FieldPath;
 use super::values::{ByteSize, Cpus, Date, Duration, Host, Image, Invalid, Name, Port, Url, Usd};
@@ -912,6 +914,7 @@ fn runtime(field: &Field<'_>) -> Result<Runtime, SchemaError> {
         None => Network {
             egress: Vec::new(),
             dns: Dns::Restricted,
+            dns_filter: DnsFilter::pinned_default(),
         },
     };
     f.finish()?;
@@ -1009,15 +1012,259 @@ fn mount(field: &Field<'_>) -> Result<Mount, SchemaError> {
 }
 
 fn network(field: &Field<'_>) -> Result<Network, SchemaError> {
-    let mut f = Fields::of(field, &["egress", "dns"])?;
+    let mut f = Fields::of(field, &["egress", "dns", "dns_filter"])?;
     let egress = optional_list(f.take("egress"), egress)?;
     let dns = f
         .take("dns")
         .map(|d| keyword(&d))
         .transpose()?
         .unwrap_or(Dns::Restricted);
+    let dns_filter = match f.take("dns_filter") {
+        Some(filter) => dns_filter(&filter)?,
+        None => DnsFilter::pinned_default(),
+    };
     f.finish()?;
-    Ok(Network { egress, dns })
+    Ok(Network {
+        egress,
+        dns,
+        dns_filter,
+    })
+}
+
+fn dns_filter(field: &Field<'_>) -> Result<DnsFilter, SchemaError> {
+    let mut f = Fields::of(
+        field,
+        &[
+            "enabled",
+            "unbound",
+            "subnet",
+            "unbound_address",
+            "proxy_address",
+        ],
+    )?;
+    let enabled = f
+        .take("enabled")
+        .map(|value| boolean(&value, "true"))
+        .transpose()?
+        .unwrap_or(true);
+    let unbound_package = match f.take("unbound") {
+        Some(value) => unbound_package(&value)?,
+        None => DnsFilter::DEFAULT_PACKAGE.to_owned(),
+    };
+    let defaults = DnsFilter::pinned_default();
+    let subnet_field = f.take("subnet");
+    let unbound_field = f.take("unbound_address");
+    let proxy_field = f.take("proxy_address");
+    let subnet = match &subnet_field {
+        Some(value) => ipv4_cidr(value)?,
+        None => defaults.subnet,
+    };
+    let unbound_address = match &unbound_field {
+        Some(value) => ipv4_address(value)?,
+        None => defaults.unbound_address,
+    };
+    let proxy_address = match &proxy_field {
+        Some(value) => ipv4_address(value)?,
+        None => defaults.proxy_address,
+    };
+    f.finish()?;
+    check_fixed_address(
+        field,
+        unbound_field.as_ref().or(subnet_field.as_ref()),
+        "unbound_address",
+        unbound_address,
+        subnet,
+    )?;
+    check_fixed_address(
+        field,
+        proxy_field.as_ref().or(subnet_field.as_ref()),
+        "proxy_address",
+        proxy_address,
+        subnet,
+    )?;
+    if unbound_address == proxy_address {
+        let place = proxy_field
+            .as_ref()
+            .or(unbound_field.as_ref())
+            .unwrap_or(field);
+        return Err(invalid(
+            place,
+            Invalid {
+                reason: format!("proxy_address と unbound_address が同じ {proxy_address} です。"),
+                fix: "Unbound と egress-proxy に、サブネット内の別々のアドレスを書いてください。"
+                    .to_owned(),
+            },
+        ));
+    }
+    Ok(DnsFilter {
+        enabled,
+        unbound_package,
+        subnet,
+        unbound_address,
+        proxy_address,
+    })
+}
+
+fn check_fixed_address(
+    parent: &Field<'_>,
+    written: Option<&Field<'_>>,
+    name: &str,
+    address: Ipv4Addr,
+    subnet: Ipv4Cidr,
+) -> Result<(), SchemaError> {
+    let Some((reason, fix)) = fixed_address_problem(name, address, subnet) else {
+        return Ok(());
+    };
+    Err(invalid(written.unwrap_or(parent), Invalid { reason, fix }))
+}
+
+fn fixed_address_problem(
+    name: &str,
+    address: Ipv4Addr,
+    subnet: Ipv4Cidr,
+) -> Option<(String, String)> {
+    if !subnet.contains(address) {
+        return Some((
+            format!("{name} {address} は subnet {subnet} の外です。"),
+            "サブネットの中のアドレスを書いてください。".to_owned(),
+        ));
+    }
+    if address == subnet.network() || address == subnet.broadcast() {
+        return Some((
+            format!("{name} {address} はネットワークアドレスまたはブロードキャストです。"),
+            "ホストに割り当てられるアドレスを書いてください。".to_owned(),
+        ));
+    }
+    let gateway = subnet.gateway();
+    if address == gateway {
+        return Some((
+            format!("{name} {address} はゲートウェイ {gateway} と重なります。"),
+            "ゲートウェイ以外のアドレスを書いてください。".to_owned(),
+        ));
+    }
+    None
+}
+
+fn ipv4_address(field: &Field<'_>) -> Result<Ipv4Addr, SchemaError> {
+    let raw = literal(field, "172.31.210.53")?;
+    raw.parse::<Ipv4Addr>().map_err(|_| {
+        invalid(
+            field,
+            Invalid {
+                reason: format!("\"{raw}\" は IPv4 アドレスではありません。"),
+                fix: "172.31.210.53 のように、ドット付き十進で書いてください。".to_owned(),
+            },
+        )
+    })
+}
+
+fn ipv4_cidr(field: &Field<'_>) -> Result<Ipv4Cidr, SchemaError> {
+    let raw = literal(field, "172.31.210.0/24")?;
+    let Some((address_text, prefix_text)) = raw.split_once('/') else {
+        return Err(invalid(
+            field,
+            Invalid {
+                reason: format!("subnet \"{raw}\" は IPv4 CIDR ではありません。"),
+                fix: "subnet: 172.31.210.0/24 のように書いてください。".to_owned(),
+            },
+        ));
+    };
+    let address = address_text.parse::<Ipv4Addr>().map_err(|_| {
+        invalid(
+            field,
+            Invalid {
+                reason: format!("subnet \"{raw}\" は IPv4 CIDR ではありません。"),
+                fix: "subnet: 172.31.210.0/24 のように書いてください。".to_owned(),
+            },
+        )
+    })?;
+    let prefix_len = prefix_text.parse::<u8>().map_err(|_| {
+        invalid(
+            field,
+            Invalid {
+                reason: format!("subnet \"{raw}\" は IPv4 CIDR ではありません。"),
+                fix: "subnet: 172.31.210.0/24 のように書いてください。".to_owned(),
+            },
+        )
+    })?;
+    if prefix_len > 32 {
+        return Err(invalid(
+            field,
+            Invalid {
+                reason: format!("subnet \"{raw}\" は IPv4 CIDR ではありません。"),
+                fix: "プレフィックス長は 0 から 32 です。".to_owned(),
+            },
+        ));
+    }
+    let mask = ipv4_prefix_mask(prefix_len);
+    if u32::from(address) & !mask != 0 {
+        return Err(invalid(
+            field,
+            Invalid {
+                reason: format!("subnet \"{raw}\" はネットワークアドレスではありません。"),
+                fix: "172.31.210.0/24 のように、ホストビットが 0 のアドレスを書いてください。"
+                    .to_owned(),
+            },
+        ));
+    }
+    if !(16..=29).contains(&prefix_len) {
+        return Err(invalid(
+            field,
+            Invalid {
+                reason: format!(
+                    "subnet \"{raw}\" のプレフィックス長は 16 以上 29 以下にしてください。"
+                ),
+                fix: "ゲートウェイ、Unbound、egress-proxy、agent が収まる大きさにしてください。"
+                    .to_owned(),
+            },
+        ));
+    }
+    let cidr = Ipv4Cidr::from_parts(address, prefix_len);
+    if !cidr.is_rfc1918() {
+        return Err(invalid(
+            field,
+            Invalid {
+                reason: format!("subnet \"{raw}\" は RFC1918 の私設アドレス範囲の外です。"),
+                fix: "10.0.0.0/8、172.16.0.0/12、192.168.0.0/16 の内側を書いてください。"
+                    .to_owned(),
+            },
+        ));
+    }
+    Ok(cidr)
+}
+
+fn ipv4_prefix_mask(prefix: u8) -> u32 {
+    if prefix > 0 && prefix <= 32 {
+        u32::MAX << (32 - u32::from(prefix))
+    } else {
+        0
+    }
+}
+
+/// A Debian package version. `latest` is rejected so the image cannot float.
+fn unbound_package(field: &Field<'_>) -> Result<String, SchemaError> {
+    let raw = literal(field, DnsFilter::DEFAULT_PACKAGE)?;
+    let pinned = !raw.is_empty()
+        && raw.len() <= 128
+        && !raw.eq_ignore_ascii_case("latest")
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-' | '~'));
+    if pinned {
+        return Ok(raw.to_owned());
+    }
+    Err(invalid(
+        field,
+        Invalid {
+            reason: format!(
+                "unbound \"{raw}\" は固定のパッケージ版ではありません。latest や空白、補間は書けません。"
+            ),
+            fix: format!(
+                "unbound: {} のように、Debian のパッケージ版を書いてください。",
+                DnsFilter::DEFAULT_PACKAGE
+            ),
+        },
+    ))
 }
 
 fn egress(field: &Field<'_>) -> Result<Egress, SchemaError> {
@@ -1721,9 +1968,9 @@ mod tests {
     use crate::manifest::error::{Location, SchemaError, SchemaErrorKind as Kind};
     use crate::manifest::interpolation::Text;
     use crate::manifest::model::{
-        Approval, ApprovalDefault, Backend, CommandSpec, CredentialSource, Dns, Draft, FsAccess,
-        Inject, InputTrust, Lifetime, Manifest, MountMode, NetworkAccess, PresetName, Provider,
-        Purpose, Reversibility, Scope, ToolSource,
+        Approval, ApprovalDefault, Backend, CommandSpec, CredentialSource, Dns, DnsFilter, Draft,
+        FsAccess, Inject, InputTrust, Lifetime, Manifest, MountMode, NetworkAccess, PresetName,
+        Provider, Purpose, Reversibility, Scope, ToolSource,
     };
     use crate::manifest::parse_manifest;
     use crate::manifest::path::FieldPath;
@@ -3069,5 +3316,95 @@ credentials:
             "    inject: env\n    preset: my-api\n",
         );
         assert_error(&text, Kind::ForbiddenField, "credentials[0].preset");
+    }
+
+    #[test]
+    fn omitted_dns_filter_keeps_the_pinned_unbound_package() {
+        let manifest = decode(MINIMAL);
+        assert!(manifest.runtime.network.dns_filter.enabled);
+        assert_eq!(
+            manifest.runtime.network.dns_filter.unbound_package,
+            DnsFilter::DEFAULT_PACKAGE
+        );
+        assert_eq!(
+            manifest.runtime.network.dns_filter.subnet.to_string(),
+            "172.31.210.0/24"
+        );
+        assert_eq!(
+            manifest
+                .runtime
+                .network
+                .dns_filter
+                .unbound_address
+                .to_string(),
+            "172.31.210.53"
+        );
+        assert_eq!(
+            manifest
+                .runtime
+                .network
+                .dns_filter
+                .proxy_address
+                .to_string(),
+            "172.31.210.10"
+        );
+        assert_ne!(DnsFilter::DEFAULT_PACKAGE, "latest");
+    }
+
+    #[test]
+    fn dns_filter_network_rejects_invalid_placement() {
+        let cases = [
+            ("subnet: 8.8.8.0/24\n", "runtime.network.dns_filter.subnet"),
+            (
+                "subnet: 172.31.210.0/30\n",
+                "runtime.network.dns_filter.subnet",
+            ),
+            ("subnet: 10.0.0.0/8\n", "runtime.network.dns_filter.subnet"),
+            (
+                "subnet: 172.31.210.5/24\n",
+                "runtime.network.dns_filter.subnet",
+            ),
+            ("subnet: not-a-cidr\n", "runtime.network.dns_filter.subnet"),
+            (
+                "unbound_address: 10.1.2.3\n",
+                "runtime.network.dns_filter.unbound_address",
+            ),
+            (
+                "proxy_address: 172.31.210.1\n",
+                "runtime.network.dns_filter.proxy_address",
+            ),
+            (
+                "proxy_address: 172.31.210.53\n",
+                "runtime.network.dns_filter.proxy_address",
+            ),
+            (
+                "unbound_address: 172.31.210.0\n",
+                "runtime.network.dns_filter.unbound_address",
+            ),
+            (
+                "unbound_address: 172.31.210.255\n",
+                "runtime.network.dns_filter.unbound_address",
+            ),
+        ];
+        for (body, path) in cases {
+            let text = MINIMAL.replace(
+                "    timeout: 30m\n",
+                &format!("    timeout: 30m\n  network:\n    dns_filter:\n      {body}"),
+            );
+            assert_error(&text, Kind::InvalidValue, path);
+        }
+    }
+
+    #[test]
+    fn unbound_latest_is_rejected() {
+        let text = MINIMAL.replace(
+            "    timeout: 30m\n",
+            "    timeout: 30m\n  network:\n    dns_filter:\n      unbound: latest\n",
+        );
+        assert_error(
+            &text,
+            Kind::InvalidValue,
+            "runtime.network.dns_filter.unbound",
+        );
     }
 }

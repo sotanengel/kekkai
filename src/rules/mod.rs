@@ -224,6 +224,11 @@ pub const RULES: &[Rule] = &[
         stage: Stage::Lint,
         check: lint::w022_approval_audit_missing,
     },
+    Rule {
+        id: RuleId::ConnectDnsUnfiltered,
+        stage: Stage::Lint,
+        check: lint::w023_connect_dns_unfiltered,
+    },
 ];
 
 /// The distinct rules [`check`] runs, in ID order.
@@ -269,6 +274,7 @@ pub const IMPLEMENTED: &[RuleId] = &[
     RuleId::ClaudeDirectEgressMissing,
     RuleId::ObservabilityMissing,
     RuleId::ApprovalAuditMissing,
+    RuleId::ConnectDnsUnfiltered,
 ];
 
 /// Result of running every rule and applying waivers.
@@ -753,6 +759,59 @@ limits:
                 .any(|finding| finding.rule == RuleId::ApprovalAuditMissing),
             "{:?}",
             result.findings
+        );
+    }
+
+    #[test]
+    fn w023_fires_only_when_a_hostname_bypass_the_filter() {
+        let parsed = parse_manifest(MINIMAL).unwrap();
+        assert!(
+            !check(&parsed.manifest)
+                .findings
+                .iter()
+                .any(|finding| finding.rule == RuleId::ConnectDnsUnfiltered)
+        );
+        let off = MINIMAL.replace(
+            "    timeout: 30m\n",
+            "    timeout: 30m\n  network:\n    egress:\n      - host: api.example.com\n        port: 443\n        purpose: model-api\n    dns_filter:\n      enabled: false\n",
+        );
+        let parsed = parse_manifest(&off).unwrap();
+        let warning = check(&parsed.manifest)
+            .findings
+            .into_iter()
+            .find(|finding| finding.rule == RuleId::ConnectDnsUnfiltered)
+            .expect("W023");
+        assert!(warning.message.contains("公開 IP"), "{}", warning.message);
+        assert!(warning.message.contains("リテラル"), "{}", warning.message);
+        assert!(warning.message.contains("503"), "{}", warning.message);
+        assert!(
+            warning.message.contains("代わりではありません"),
+            "{}",
+            warning.message
+        );
+        let literal = MINIMAL.replace(
+            "    timeout: 30m\n",
+            "    timeout: 30m\n  network:\n    egress:\n      - host: 192.0.2.10\n        port: 443\n        purpose: model-api\n    dns_filter:\n      enabled: false\n",
+        );
+        let parsed = parse_manifest(&literal).unwrap();
+        assert!(
+            !check(&parsed.manifest)
+                .findings
+                .iter()
+                .any(|finding| finding.rule == RuleId::ConnectDnsUnfiltered),
+            "a literal IP does not need the resolver filter"
+        );
+        let on = MINIMAL.replace(
+            "    timeout: 30m\n",
+            "    timeout: 30m\n  network:\n    egress:\n      - host: api.example.com\n        port: 443\n        purpose: model-api\n",
+        );
+        let parsed = parse_manifest(&on).unwrap();
+        assert!(
+            !check(&parsed.manifest)
+                .findings
+                .iter()
+                .any(|finding| finding.rule == RuleId::ConnectDnsUnfiltered),
+            "the default filter suppresses W023"
         );
     }
 
