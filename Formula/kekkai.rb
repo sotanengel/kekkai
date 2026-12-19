@@ -2,7 +2,7 @@ class Kekkai < Formula
   desc "Checks declared AI-agent permissions before generating the environment"
   homepage "https://github.com/sotanengel/kekkai"
   url "https://github.com/sotanengel/kekkai/releases/download/v0.1.0/kekkai-0.1.0-src.tar.gz"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "c7d62e74f8192d53558681bb71154327b514171dee055634464ff7d929e6db04"
   license "Apache-2.0"
 
   depends_on "rust" => :build

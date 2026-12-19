@@ -104,6 +104,19 @@ fn readme_documents_homebrew_install() {
 }
 
 #[test]
+fn readme_install_is_available_after_v0_1_0_release() {
+    let text = readme();
+    assert!(
+        !text.contains("準備中"),
+        "README must drop the preparing notice after v0.1.0 is released"
+    );
+    assert!(
+        !text.to_lowercase().contains("not yet available"),
+        "README must drop the not-yet-available notice after v0.1.0 is released"
+    );
+}
+
+#[test]
 fn readme_and_docs_use_fully_qualified_brew_formula_commands() {
     let mut targets = vec![("README.md".to_string(), readme())];
     targets.extend(docs_markdown());

@@ -64,10 +64,6 @@ generated from, the enforcement follows from it:
 
 ## Install
 
-Homebrew install is 準備中 (not yet available). It becomes valid only
-after tag `v0.1.0` is pushed, the GitHub Release publishes the source
-tarball and its sha256, and `Formula/kekkai.rb` records that digest.
-
 kekkai is distributed with Homebrew on macOS and Linux. This
 repository is the tap; it is not named `homebrew-kekkai`, so the tap
 command must include the clone URL.
