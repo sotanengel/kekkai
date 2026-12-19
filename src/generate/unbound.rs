@@ -13,9 +13,7 @@ use std::fmt::Write as _;
 
 use crate::manifest::model::{DnsFilter, Draft, Manifest};
 
-use super::special_purpose::{
-    DNS_FILTER_PORT, DNS_FILTER_SUBNET, SPECIAL_PURPOSE_PREFIXES, UPSTREAM_RESOLVER,
-};
+use super::special_purpose::{DNS_FILTER_PORT, SPECIAL_PURPOSE_PREFIXES, UPSTREAM_RESOLVER};
 
 /// Index digest of `debian:trixie-slim` fetched from the Docker registry.
 /// Bookworm's Unbound does not elide SVCB/HTTPS private hints.
@@ -32,11 +30,13 @@ pub(super) fn conf(manifest: &Manifest<Draft>, header: &str) -> Option<String> {
     for (address, length) in SPECIAL_PURPOSE_PREFIXES {
         let _ = writeln!(prefixes, "    private-address: {address}/{length}");
     }
+    let listen = filter.unbound_address;
+    let client = filter.proxy_address;
     Some(format!(
         "{header}\
 server:
     verbosity: 1
-    interface: 0.0.0.0
+    interface: {listen}
     port: {DNS_FILTER_PORT}
     do-daemonize: no
     do-ip4: yes
@@ -51,7 +51,8 @@ server:
     num-threads: 1
     module-config: \"iterator\"
     do-not-query-localhost: no
-    access-control: {DNS_FILTER_SUBNET} allow
+    access-control: {client}/32 allow
+    access-control: 127.0.0.0/8 refuse
     access-control: 0.0.0.0/0 refuse
     access-control: ::/0 refuse
     hide-identity: yes

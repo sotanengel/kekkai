@@ -326,3 +326,70 @@ fn plan_shows_an_unbound_package_change() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn plan_shows_a_dns_filter_address_change() {
+    let (dir, file) = temp_project();
+    let release = dir.join(".harness/releases/v1");
+    fs::create_dir_all(&release).unwrap();
+    fs::write(release.join("manifest.snapshot.yaml"), MINIMAL).unwrap();
+    fs::write(
+        dir.join(".harness/state.json"),
+        r#"{
+  "schema_version": 1,
+  "current_version": 1,
+  "releases": [{
+    "version": 1,
+    "applied_at": "2026-12-19T00:00:00Z",
+    "manifest_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "backend": "docker",
+    "capabilities": []
+  }]
+}
+"#,
+    )
+    .unwrap();
+    let next = MINIMAL.replace(
+        "    timeout: 30m\n",
+        "    timeout: 30m\n  network:\n    dns_filter:\n      subnet: 10.66.20.0/24\n      unbound_address: 10.66.20.53\n      proxy_address: 10.66.20.10\n",
+    );
+    fs::write(&file, next).unwrap();
+    let assert = kekkai()
+        .args(["plan", "--file"])
+        .arg(&file)
+        .current_dir(&dir)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(
+        stdout.contains("dns-filter の内部アドレスが 172.31.210.0/24 unbound 172.31.210.53 proxy 172.31.210.10 から 10.66.20.0/24 unbound 10.66.20.53 proxy 10.66.20.10 に変わる"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("dns-filter の Unbound 版が"),
+        "an address change must not look like a package change: {stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plan_rejects_a_public_dns_filter_subnet() {
+    let (dir, file) = temp_project();
+    let next = MINIMAL.replace(
+        "    timeout: 30m\n",
+        "    timeout: 30m\n  network:\n    dns_filter:\n      subnet: 8.8.8.0/24\n",
+    );
+    fs::write(&file, next).unwrap();
+    let assert = kekkai()
+        .args(["plan", "--file"])
+        .arg(&file)
+        .current_dir(&dir)
+        .assert()
+        .code(EXIT_USAGE);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    assert!(
+        stderr.contains("RFC1918"),
+        "a public subnet must be a plan error, got {stderr}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

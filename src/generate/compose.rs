@@ -7,7 +7,6 @@ use std::path::{Component, Path, PathBuf};
 use crate::manifest::model::{CredentialSource, DnsFilter, Draft, Inject, Manifest};
 
 use super::preset::{self, InjectRoute};
-use super::special_purpose::{DNS_FILTER_ADDRESS, DNS_FILTER_GATEWAY, DNS_FILTER_SUBNET};
 use super::unbound;
 
 #[allow(clippy::too_many_lines)]
@@ -40,12 +39,6 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Pa
         );
     }
 
-    let proxy_networks = if has_external {
-        "      - internal\n      - external\n"
-    } else {
-        "      - internal\n"
-    };
-
     if routes.iter().any(|route| route.codex) {
         let _ = write!(
             mounts,
@@ -57,7 +50,6 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Pa
     let agent_env_extras = agent_environment(manifest, &routes);
     let proxy_environment = egress_proxy_environment(&routes);
     let filter = &manifest.runtime.network.dns_filter;
-    let agent_dns = resolver_dns(filter.enabled);
     let agent_depends = if filter.enabled {
         "    depends_on:\n      - egress-proxy\n      - dns-filter\n"
     } else {
@@ -69,7 +61,8 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Pa
         ""
     };
     let dns_filter_service = dns_filter_service(name, filter, has_external);
-    let networks_block = networks_block(filter.enabled, has_external);
+    let proxy_networks = proxy_network_attachments(filter, has_external);
+    let networks_block = networks_block(filter, has_external);
 
     format!(
         "{header}\
@@ -87,7 +80,7 @@ services:
     mem_limit: {memory}
     networks:
       - internal
-{agent_dns}    volumes:
+    volumes:
       - type: bind
         source: {workspace}
         target: /workspace
@@ -109,7 +102,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-{agent_dns}    networks:
+    networks:
 {proxy_networks}{proxy_depends}    volumes:
       - type: bind
         source: ./egress-proxy.yaml
@@ -121,12 +114,20 @@ services:
     )
 }
 
-fn resolver_dns(enabled: bool) -> String {
-    if enabled {
-        format!("    dns:\n      - {DNS_FILTER_ADDRESS}\n")
-    } else {
-        String::new()
+fn proxy_network_attachments(filter: &DnsFilter, has_external: bool) -> String {
+    if !filter.enabled {
+        return if has_external {
+            "      - internal\n      - external\n".to_owned()
+        } else {
+            "      - internal\n".to_owned()
+        };
     }
+    let proxy_address = filter.proxy_address;
+    let mut out = format!("      internal:\n        ipv4_address: {proxy_address}\n");
+    if has_external {
+        out.push_str("      external: {}\n");
+    }
+    out
 }
 
 fn dns_filter_service(name: &str, filter: &DnsFilter, has_external: bool) -> String {
@@ -134,8 +135,9 @@ fn dns_filter_service(name: &str, filter: &DnsFilter, has_external: bool) -> Str
         return String::new();
     }
     let tag = unbound::image_tag(filter);
+    let unbound_address = filter.unbound_address;
     let mut networks =
-        format!("    networks:\n      internal:\n        ipv4_address: {DNS_FILTER_ADDRESS}\n");
+        format!("    networks:\n      internal:\n        ipv4_address: {unbound_address}\n");
     if has_external {
         networks.push_str("      external: {}\n");
     }
@@ -144,10 +146,12 @@ fn dns_filter_service(name: &str, filter: &DnsFilter, has_external: bool) -> Str
     )
 }
 
-fn networks_block(filter_enabled: bool, has_external: bool) -> String {
-    let internal = if filter_enabled {
+fn networks_block(filter: &DnsFilter, has_external: bool) -> String {
+    let internal = if filter.enabled {
+        let subnet = filter.subnet;
+        let gateway = subnet.gateway();
         format!(
-            "  internal:\n    driver: bridge\n    internal: true\n    ipam:\n      config:\n        - subnet: {DNS_FILTER_SUBNET}\n          gateway: {DNS_FILTER_GATEWAY}\n"
+            "  internal:\n    driver: bridge\n    internal: true\n    ipam:\n      config:\n        - subnet: {subnet}\n          gateway: {gateway}\n"
         )
     } else {
         "  internal:\n    driver: bridge\n    internal: true\n".to_owned()

@@ -22,11 +22,11 @@ use std::fmt::Write as _;
 use crate::manifest::model::{Draft, Manifest};
 
 use super::preset::{self, InjectRoute};
-use super::special_purpose::{DNS_FILTER_ADDRESS, DNS_FILTER_PORT, SPECIAL_PURPOSE_PREFIXES};
+use super::special_purpose::{DNS_FILTER_PORT, SPECIAL_PURPOSE_PREFIXES};
 
 /// Shown in every generated Envoy file. CONNECT is not covered by upstream RBAC.
 const DNS_GAP_COMMENT: &str = "\
-# DNS filter: CONNECT and inject clusters resolve only through Unbound. private-address removes loopback, private, link-local, metadata, CGNAT, multicast, broadcast, and IPv4-mapped answers before connect. IPv6 special-purpose addresses are unused because dns_lookup_family is V4_ONLY. Still unsupported: an allowlisted name that resolves to a public address an attacker controls; a literal private IP that bypasses the proxy; a 503 that cannot be told apart from an upstream failure. Happy Eyeballs cannot add a special-purpose address Unbound already removed. Envoy 1.40.2 still skips upstream RBAC on an extra Happy Eyeballs address outside this range (https://github.com/envoyproxy/envoy/issues/48779).\n";
+# DNS filter: CONNECT and inject clusters resolve only through Unbound. private-address removes loopback, private, link-local, metadata, CGNAT, multicast, broadcast, and IPv4-mapped answers before connect. IPv6 special-purpose addresses are unused because dns_lookup_family is V4_ONLY. Agent queries of arbitrary names are not forwarded: access-control allows only the egress-proxy address /32, and neither the agent nor egress-proxy sets compose dns. Port 5353 stays above 1024 so CAP_NET_BIND_SERVICE is not added. Still unsupported: an allowlisted name that resolves to a public address an attacker controls; a literal private IP that bypasses the proxy; a 503 that cannot be told apart from an upstream failure. Happy Eyeballs cannot add a special-purpose address Unbound already removed. Envoy 1.40.2 still skips upstream RBAC on an extra Happy Eyeballs address outside this range (https://github.com/envoyproxy/envoy/issues/48779). An agent lookup that does not go through the proxy depends on an internal-only network and Docker Engine 25.0.5 or newer not forwarding embedded DNS (CVE-2024-29018); older engines can still send that query out.\n";
 
 pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
     let routes = preset::inject_routes(manifest);
@@ -261,9 +261,10 @@ fn logical_dns(manifest: &Manifest<Draft>) -> String {
     if !manifest.runtime.network.dns_filter.enabled {
         return out;
     }
+    let address = manifest.runtime.network.dns_filter.unbound_address;
     let _ = write!(
         out,
-        "    typed_dns_resolver_config:\n      name: envoy.network.dns_resolver.cares\n      typed_config:\n        \"@type\": type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig\n        resolvers:\n          - socket_address:\n              address: {DNS_FILTER_ADDRESS}\n              port_value: {DNS_FILTER_PORT}\n        use_resolvers_as_fallback: false\n"
+        "    typed_dns_resolver_config:\n      name: envoy.network.dns_resolver.cares\n      typed_config:\n        \"@type\": type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig\n        resolvers:\n          - socket_address:\n              address: {address}\n              port_value: {DNS_FILTER_PORT}\n        use_resolvers_as_fallback: false\n"
     );
     out
 }

@@ -15,8 +15,6 @@ services:
     mem_limit: 2g
     networks:
       - internal
-    dns:
-      - 172.31.210.53
     volumes:
       - type: bind
         source: /project/workspace
@@ -73,11 +71,10 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    dns:
-      - 172.31.210.53
     networks:
-      - internal
-      - external
+      internal:
+        ipv4_address: 172.31.210.10
+      external: {}
     depends_on:
       - dns-filter
     volumes:

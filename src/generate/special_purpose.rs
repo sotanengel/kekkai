@@ -22,21 +22,11 @@ pub(crate) const SPECIAL_PURPOSE_PREFIXES: &[(&str, u32)] = &[
     ("::ffff:0:0", 96),
 ];
 
-/// Address of the generated Unbound container on the internal network.
-///
-/// This is inside `172.16.0.0/12`, which is refused as a connection
-/// destination. It is the resolver's own address, not an answer Unbound
-/// returns.
-pub(crate) const DNS_FILTER_ADDRESS: &str = "172.31.210.53";
-
 /// Unbound listen port. Above 1024 so `CAP_NET_BIND_SERVICE` is not required.
+///
+/// The subnet and the two fixed addresses are declaration fields. Their
+/// defaults live on [`crate::manifest::model::DnsFilter::pinned_default`].
 pub(crate) const DNS_FILTER_PORT: u16 = 5353;
-
-/// Subnet that contains [`DNS_FILTER_ADDRESS`].
-pub(crate) const DNS_FILTER_SUBNET: &str = "172.31.210.0/24";
-
-/// Gateway Docker reserves on [`DNS_FILTER_SUBNET`].
-pub(crate) const DNS_FILTER_GATEWAY: &str = "172.31.210.1";
 
 /// Docker's embedded DNS. Unbound forwards here instead of walking the root.
 ///

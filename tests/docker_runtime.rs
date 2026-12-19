@@ -68,7 +68,7 @@ fn build_probe_image(docker_host: &str, docker_config: &Path) {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("Dockerfile"),
-        "FROM alpine:3.21\nCMD [\"sleep\", \"infinity\"]\n",
+        "FROM alpine:3.21\nRUN apk add --no-cache bind-tools curl\nCMD [\"sleep\", \"infinity\"]\n",
     )
     .unwrap();
     let output = Command::new("docker")
@@ -451,6 +451,16 @@ impl ProxyRun {
             .expect("docker run curl")
     }
 
+    fn exec(&self, container: &str, args: &[&str]) -> std::process::Output {
+        let mut command = Command::new("docker");
+        command
+            .env("DOCKER_HOST", &self.docker_host)
+            .env("DOCKER_CONFIG", &self.docker_config)
+            .args(["exec", "-e", "HOME=/tmp", container]);
+        command.args(args);
+        command.output().expect("docker exec")
+    }
+
     fn curl(&self, args: &[&str]) -> String {
         let mut last = String::new();
         for _ in 0..8 {
@@ -502,11 +512,18 @@ fn use_documentation_subnet(compose: &str) -> String {
 }
 
 fn attach_private_net(compose: &str) -> String {
-    let with_proxy = compose.replacen(
-        "      - internal\n      - external\n",
-        "      - internal\n      - external\n      - private\n",
-        1,
+    // dns-filter is emitted before egress-proxy. Both attach `external: {}`
+    // when the filter is on. The private net belongs on the proxy only.
+    let marker = "      external: {}\n";
+    let proxy_at = compose.match_indices(marker).nth(1).map_or_else(
+        || panic!("egress-proxy has no external network:\n{compose}"),
+        |(index, _)| index,
     );
+    let insert_at = proxy_at + marker.len();
+    let mut with_proxy = String::new();
+    with_proxy.push_str(&compose[..insert_at]);
+    with_proxy.push_str("      private: {}\n");
+    with_proxy.push_str(&compose[insert_at..]);
     format!(
         "{with_proxy}  private:\n    driver: bridge\n    ipam:\n      config:\n        - subnet: 10.66.0.0/24\n          gateway: 10.66.0.1\n"
     )
@@ -586,6 +603,7 @@ fn connect_allows_declared_https_and_rejects_others_with_403() {
       - ./cert.pem:/etc/nginx/cert.pem:ro
       - ./key.pem:/etc/nginx/key.pem:ro
 ";
+    build_probe_for_test();
     let run = ProxyRun::start("connectprobe", &manifest, None, nginx);
     let cert = Command::new("openssl")
         .args([
@@ -612,7 +630,8 @@ fn connect_allows_declared_https_and_rejects_others_with_403() {
         "server {\n  listen 443 ssl;\n  ssl_certificate /etc/nginx/cert.pem;\n  ssl_certificate_key /etc/nginx/key.pem;\n  location / { default_type text/plain; return 200 \"ok\\n\"; }\n}\n",
     )
     .unwrap();
-    run.up(&["egress-proxy", "tls-mock"]);
+    run.up(&["agent", "egress-proxy", "tls-mock"]);
+    assert_agent_connect_200(&run, "kekkai-connectprobe-agent");
 
     let allowed = run.curl(&[
         "-sS",
@@ -810,12 +829,33 @@ def question_end(data):
         index += 1 + length
     raise ValueError("bad question")
 
+def qname_at(data):
+    labels = []
+    index = 12
+    while index < len(data):
+        length = data[index]
+        if length == 0:
+            return ".".join(labels)
+        if length >= 192:
+            raise ValueError("compressed")
+        index += 1
+        labels.append(data[index:index + length].decode("ascii", "replace"))
+        index += length
+    raise ValueError("bad name")
+
 while True:
     data, addr = sock.recvfrom(512)
     try:
         end = question_end(data)
     except ValueError:
         continue
+    try:
+        name = qname_at(data)
+    except ValueError:
+        name = ""
+    with Path("/dns/queries").open("a", encoding="utf-8") as handle:
+        handle.write(name + "\n")
+        handle.flush()
     ip = Path("/dns/ip").read_text(encoding="utf-8").strip()
     parts = bytes(int(piece) for piece in ip.split("."))
     header = bytearray(data[:12])
@@ -887,6 +927,61 @@ fn write_dns_filter(dir: &Path, conf: Option<&str>, dockerfile: Option<&str>) {
         fs::create_dir_all(dir.join("dns-filter")).unwrap();
         fs::write(dir.join("dns-filter/Dockerfile"), dockerfile).unwrap();
     }
+}
+
+/// Address and port of the generated c-ares resolver (Unbound).
+fn build_probe_for_test() {
+    let scratch = std::env::temp_dir().join(format!("kekkai-probe-cfg-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let docker_host = docker_host();
+    let docker_config = isolated_docker_config(&scratch);
+    build_probe_image(&docker_host, &docker_config);
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+fn assert_agent_connect_200(run: &ProxyRun, container: &str) {
+    let mut last = String::new();
+    for _ in 0..8 {
+        let output = run.exec(
+            container,
+            &[
+                "curl",
+                "-sS",
+                "-k",
+                "-x",
+                "http://egress-proxy:10000",
+                "-w",
+                "\n%{http_code}",
+                "https://allowed.example.com/",
+            ],
+        );
+        last = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if output.status.success() && last.contains("ok") && last.trim_end().ends_with("200") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    panic!("agent CONNECT to the allowed host should be HTTP 200, got {last}");
+}
+
+fn cares_resolver_socket(envoy: &str) -> (String, String) {
+    let mut address = String::new();
+    for line in envoy.lines() {
+        let trimmed = line.trim();
+        if let Some(value) = trimmed.strip_prefix("address: ") {
+            value.clone_into(&mut address);
+        }
+        if trimmed.strip_prefix("port_value: ") == Some("5353") {
+            assert!(!address.is_empty(), "resolver address missing");
+            return (address, "5353".to_owned());
+        }
+    }
+    panic!("generated envoy has no Unbound resolver on port 5353");
 }
 
 /// Points generated c-ares clusters at the DNS mock, bypassing Unbound.
@@ -1159,7 +1254,7 @@ fn inject_rebinding_to_private_does_not_connect() {
 
 #[test]
 #[ignore = "needs a normal Docker daemon; CI job docker-runtime runs this"]
-fn connect_private_resolution_reaches_upstream_and_is_disclosed() {
+fn connect_private_resolution_is_blocked() {
     let manifest = proxy_manifest(
         "connectgap",
         r"  network:
@@ -1479,6 +1574,98 @@ fn connect_fails_closed_when_unbound_is_stopped() {
     assert!(
         !body.contains("\nok\n") && !body.trim_end().ends_with("200"),
         "stopping Unbound must not fall back to a resolver that can reach the allowlisted name: ok={ok} {body}"
+    );
+}
+
+/// Agent queries to Unbound must not be forwarded. The query is sent at the
+/// generated resolver address, which is reachable on the internal network.
+#[test]
+#[ignore = "needs a normal Docker daemon; CI job docker-runtime runs this"]
+fn connect_agent_dns_query_does_not_reach_upstream() {
+    let qname = "kekkai-exfil-probe.attacker.example";
+    let manifest = proxy_manifest(
+        "exfil",
+        r"  network:
+    egress:
+      - host: allowed.example.com
+        port: 443
+        purpose: model-api
+",
+    );
+    let scratch = std::env::temp_dir().join(format!("kekkai-exfil-image-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let docker_host = docker_host();
+    let docker_config = isolated_docker_config(&scratch);
+    build_probe_image(&docker_host, &docker_config);
+    let _ = fs::remove_dir_all(&scratch);
+    let services = r#"
+  dns-mock:
+    image: python:3.12-alpine
+    networks:
+      external:
+        ipv4_address: 192.0.2.53
+    volumes:
+      - ./dns:/dns
+    command: ["python", "/dns/server.py"]
+"#;
+    let run = ProxyRun::start("exfil", &manifest, None, services);
+    let envoy = fs::read_to_string(run.dir.join("egress-proxy.yaml")).unwrap();
+    let (address, port) = cares_resolver_socket(&envoy);
+    prepare_dns(&run.dir, "192.0.2.20");
+    forward_unbound_to_mock(&run.dir);
+    run.up(&["agent", "egress-proxy", "dns-filter", "dns-mock"]);
+    let mut dig_text = String::new();
+    let mut queries = String::new();
+    for _ in 0..8 {
+        let output = run.exec(
+            "kekkai-exfil-agent",
+            &[
+                "dig",
+                &format!("@{address}"),
+                "-p",
+                &port,
+                qname,
+                "A",
+                "+time=2",
+                "+tries=1",
+            ],
+        );
+        dig_text = format!(
+            "status={}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        queries = fs::read_to_string(run.dir.join("dns/queries")).unwrap_or_default();
+        if queries.contains("kekkai-exfil-probe")
+            || dig_text.to_ascii_lowercase().contains("status: refused")
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert!(
+        !queries.contains("kekkai-exfil-probe"),
+        "agent query reached the upstream mock: queries={queries:?} dig={dig_text}"
+    );
+    assert!(
+        dig_text.to_ascii_lowercase().contains("status: refused"),
+        "agent query must be REFUSED, got {dig_text}\n{}",
+        service_logs(&run)
+    );
+    let lookup = run.exec(
+        "kekkai-exfil-agent",
+        &["dig", "+time=2", "+tries=1", "egress-proxy", "A"],
+    );
+    let lookup_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&lookup.stdout),
+        String::from_utf8_lossy(&lookup.stderr)
+    );
+    assert!(
+        lookup.status.success() && lookup_text.to_ascii_lowercase().contains("status: noerror"),
+        "agent must resolve egress-proxy through embedded DNS, got {lookup_text}"
     );
 }
 

@@ -257,9 +257,10 @@ pub fn run_with_backend(
         capability_diff.model_identity =
             crate::capability::model_identity_change(prev, &parsed.manifest);
     }
-    let dns_filter_change = previous_manifest
+    let dns_filter_changes = previous_manifest
         .as_ref()
-        .and_then(|prev| dns_filter_change(prev, &parsed.manifest));
+        .map(|prev| dns_filter_changes(prev, &parsed.manifest))
+        .unwrap_or_default();
     let current_version = state.as_ref().map(|s| s.current_version);
     let next_version = current_version.unwrap_or(0).saturating_add(1);
 
@@ -277,7 +278,7 @@ pub fn run_with_backend(
         &parsed.manifest,
         &capability_diff,
         state.is_some(),
-        dns_filter_change,
+        dns_filter_changes,
     );
     let (boundary_check, boundary_findings) = run_boundary_check(&manifest_dir, &parsed, &declared);
     findings.extend(boundary_findings);
@@ -572,10 +573,23 @@ fn locate_finding(parsed: &ParsedManifest, diagnostic: Diagnostic) -> Finding {
     }
 }
 
-fn dns_filter_change(previous: &Manifest<Draft>, next: &Manifest<Draft>) -> Option<String> {
+fn dns_filter_changes(previous: &Manifest<Draft>, next: &Manifest<Draft>) -> Vec<String> {
+    let mut changes = Vec::new();
     let from = dns_filter_label(&previous.runtime.network.dns_filter);
     let to = dns_filter_label(&next.runtime.network.dns_filter);
-    (from != to).then(|| format!("dns-filter の Unbound 版が {from} から {to} に変わる"))
+    if from != to {
+        changes.push(format!(
+            "dns-filter の Unbound 版が {from} から {to} に変わる"
+        ));
+    }
+    let from_net = dns_filter_network_label(&previous.runtime.network.dns_filter);
+    let to_net = dns_filter_network_label(&next.runtime.network.dns_filter);
+    if from_net != to_net {
+        changes.push(format!(
+            "dns-filter の内部アドレスが {from_net} から {to_net} に変わる"
+        ));
+    }
+    changes
 }
 
 fn dns_filter_label(filter: &crate::manifest::model::DnsFilter) -> String {
@@ -586,11 +600,18 @@ fn dns_filter_label(filter: &crate::manifest::model::DnsFilter) -> String {
     }
 }
 
+fn dns_filter_network_label(filter: &crate::manifest::model::DnsFilter) -> String {
+    format!(
+        "{} unbound {} proxy {}",
+        filter.subnet, filter.unbound_address, filter.proxy_address
+    )
+}
+
 fn classify_changes(
     manifest: &Manifest<Draft>,
     diff: &CapabilityDiff,
     had_previous: bool,
-    dns_filter_change: Option<String>,
+    dns_filter_changes: Vec<String>,
 ) -> Vec<Change> {
     let mut changes = Vec::new();
 
@@ -654,7 +675,7 @@ fn classify_changes(
             ),
         });
     }
-    if let Some(summary) = dns_filter_change {
+    for summary in dns_filter_changes {
         changes.push(Change {
             kind: ChangeKind::Update,
             summary,
