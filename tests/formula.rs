@@ -1,12 +1,13 @@
-//! Homebrew Formula draft guards. The tap repository is created later.
+//! Homebrew Formula guards. The formula lives in this repository.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
+use std::path::Path;
 
 fn formula() -> String {
-    fs::read_to_string("packaging/homebrew/Formula/kekkai.rb")
-        .unwrap_or_else(|err| panic!("Formula draft must exist: {err}"))
+    fs::read_to_string("Formula/kekkai.rb")
+        .unwrap_or_else(|err| panic!("Formula/kekkai.rb must exist: {err}"))
 }
 
 #[test]
@@ -61,10 +62,17 @@ fn formula_test_block_checks_version_and_minimal_plan() {
 }
 
 #[test]
-fn tap_readme_draft_explains_install() {
-    let text = fs::read_to_string("packaging/homebrew/README.md")
-        .unwrap_or_else(|err| panic!("tap README draft must exist: {err}"));
-    assert!(text.contains("brew tap sotanengel/kekkai"));
-    assert!(text.contains("brew install kekkai"));
-    assert!(text.contains("brew upgrade kekkai"));
+fn formula_lives_at_repository_root_not_packaging_draft() {
+    assert!(
+        Path::new("Formula/kekkai.rb").is_file(),
+        "Homebrew reads Formula/ at the tapped repository root"
+    );
+    assert!(
+        !Path::new("packaging/homebrew").exists(),
+        "the packaging/homebrew draft layout must not remain after the in-repo move"
+    );
+    assert!(
+        !Path::new("packaging/homebrew/Formula/kekkai.rb").exists(),
+        "the old Formula draft path must be gone"
+    );
 }
