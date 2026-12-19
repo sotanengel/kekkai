@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::exit_code::Exit;
 use crate::load::LoadError;
+use crate::manifest::schema_def::{BOUNDARY_SCHEMA_URL, HARNESS_SCHEMA_URL};
 use crate::names;
 
 /// Options for `kekkai init`.
@@ -147,7 +148,7 @@ fn write_scaffold(root: &Path, options: &Options) -> Result<Vec<String>, (PathBu
 
     let files: &[(&str, String)] = &[
         (names::MANIFEST_FILE, harness_yaml),
-        ("boundary.yaml", BOUNDARY_YAML.to_owned()),
+        ("boundary.yaml", generate_boundary_yaml()),
         ("README.harness.md", README.to_owned()),
         (".gitignore", GITIGNORE.to_owned()),
         ("tests/policy/example.yaml", POLICY_EXAMPLE.to_owned()),
@@ -178,7 +179,8 @@ fn generate_harness_yaml(options: &Options) -> String {
     let name = options.name.as_deref().unwrap_or("starter-agent");
     let backend = &options.backend;
     format!(
-        r#"apiVersion: harness/v1
+        r#"# yaml-language-server: $schema={HARNESS_SCHEMA_URL}
+apiVersion: harness/v1
 kind: AgentEnvironment
 metadata:
   name: {name}
@@ -245,6 +247,10 @@ boundary:
 waivers: []
 "#
     )
+}
+
+fn generate_boundary_yaml() -> String {
+    format!("# yaml-language-server: $schema={BOUNDARY_SCHEMA_URL}\n{BOUNDARY_YAML}")
 }
 
 const BOUNDARY_YAML: &str = r#"apiVersion: harness/v1

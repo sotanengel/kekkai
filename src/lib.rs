@@ -22,6 +22,7 @@ pub mod manifest;
 pub mod names;
 pub mod output;
 pub mod rules;
+pub mod schema;
 pub mod state;
 pub mod suggest;
 pub mod verify;

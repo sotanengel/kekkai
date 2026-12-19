@@ -7,7 +7,8 @@
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
-use super::error::{Location, SchemaError, SchemaErrorKind as Kind};
+use super::error::{SchemaError, SchemaErrorKind as Kind};
+use super::fields::{Field, Fields, last_key, type_mismatch};
 use super::interpolation::{EnvVarName, Text, require_literal};
 use super::model::{
     Approval, ApprovalDefault, Approvals, Argv, BUILTIN_PATH_PREFIXES, Backend, BoundaryRef,
@@ -20,6 +21,7 @@ use super::model::{
     parse_path_prefix, path_prefixes_overlap,
 };
 use super::path::FieldPath;
+use super::schema_def::harness as schema;
 use super::values::{ByteSize, Cpus, Date, Duration, Host, Image, Invalid, Name, Port, Url, Usd};
 use super::yaml::{Entry, Node, Resolved, Value};
 use crate::diagnostic::RuleId;
@@ -67,28 +69,7 @@ pub fn decode(root: &Node) -> Result<Manifest<Draft>, SchemaError> {
         path,
         anchor: None,
     };
-    let mut f = Fields::of(
-        &field,
-        &[
-            "apiVersion",
-            "kind",
-            "metadata",
-            "model",
-            "runtime",
-            "tools",
-            "credentials",
-            "proxy_presets",
-            "approvals",
-            "limits",
-            "verification",
-            "boundary",
-            "waivers",
-            "observability",
-            "context",
-            "identity",
-            "hooks",
-        ],
-    )?;
+    let mut f = Fields::of(&field, schema::ROOT.keys)?;
     f.take("apiVersion");
     f.take("kind");
     let metadata = metadata(&f.require("metadata", "metadata:\n  name: my-agent")?)?;
@@ -152,7 +133,7 @@ fn context_decl(field: &Field<'_>) -> Result<crate::manifest::model::Context, Sc
     use crate::manifest::model::{
         Context, MemoryBoundary, OnRollback, Persistence, SessionState, UntrustedWrite,
     };
-    let mut f = Fields::of(field, &["memory", "session_state"])?;
+    let mut f = Fields::of(field, schema::CONTEXT.keys)?;
     let memory = match f.take("memory") {
         Some(node) => memory_boundary(&node)?,
         None => MemoryBoundary {
@@ -180,10 +161,7 @@ fn memory_boundary(
     field: &Field<'_>,
 ) -> Result<crate::manifest::model::MemoryBoundary, SchemaError> {
     use crate::manifest::model::{MemoryBoundary, Persistence, UntrustedWrite};
-    let mut f = Fields::of(
-        field,
-        &["persistence", "path", "retention", "untrusted_write"],
-    )?;
+    let mut f = Fields::of(field, schema::MEMORY.keys)?;
     let persistence: Persistence = f
         .take("persistence")
         .map(|node| keyword(&node))
@@ -220,7 +198,7 @@ fn memory_boundary(
 
 fn session_state(field: &Field<'_>) -> Result<crate::manifest::model::SessionState, SchemaError> {
     use crate::manifest::model::{OnRollback, SessionState};
-    let mut f = Fields::of(field, &["path", "on_rollback"])?;
+    let mut f = Fields::of(field, schema::SESSION_STATE.keys)?;
     let path = f
         .take("path")
         .map(|node| nonempty_text(&node, "./workspace/state"))
@@ -236,7 +214,7 @@ fn session_state(field: &Field<'_>) -> Result<crate::manifest::model::SessionSta
 
 fn identity(field: &Field<'_>) -> Result<crate::manifest::model::Identity, SchemaError> {
     use crate::manifest::model::Identity;
-    let mut f = Fields::of(field, &["agent", "on_behalf_of"])?;
+    let mut f = Fields::of(field, schema::IDENTITY.keys)?;
     let agent = nonempty_text(
         &f.require("agent", "agent: agent:doc-summarizer")?,
         "agent:doc-summarizer",
@@ -254,7 +232,7 @@ fn identity(field: &Field<'_>) -> Result<crate::manifest::model::Identity, Schem
 
 fn hooks(field: &Field<'_>) -> Result<crate::manifest::model::Hooks, SchemaError> {
     use crate::manifest::model::Hooks;
-    let mut f = Fields::of(field, &["pre_tool_call", "post_tool_call"])?;
+    let mut f = Fields::of(field, schema::HOOKS.keys)?;
     let pre_tool_call = optional_list(f.take("pre_tool_call"), command_spec_argv)?;
     let post_tool_call = optional_list(f.take("post_tool_call"), command_spec_argv)?;
     f.finish()?;
@@ -280,7 +258,7 @@ fn command_spec_argv(field: &Field<'_>) -> Result<crate::manifest::model::Argv, 
 
 fn observability(field: &Field<'_>) -> Result<crate::manifest::model::Observability, SchemaError> {
     use crate::manifest::model::Observability;
-    let mut f = Fields::of(field, &["traces", "audit", "cost", "enforcement"])?;
+    let mut f = Fields::of(field, schema::OBSERVABILITY.keys)?;
     let traces = traces(&f.require(
         "traces",
         "traces:\n  format: otel\n  host: otel.example.com",
@@ -289,7 +267,7 @@ fn observability(field: &Field<'_>) -> Result<crate::manifest::model::Observabil
     let cost = f.take("cost").map(|node| cost(&node)).transpose()?;
     let enforcement_runtime = match f.take("enforcement") {
         Some(node) => {
-            let mut inner = Fields::of(&node, &["runtime"])?;
+            let mut inner = Fields::of(&node, schema::ENFORCEMENT.keys)?;
             let runtime = nonempty_text(
                 &inner.require("runtime", "runtime: kekkai-policy")?,
                 "kekkai-policy",
@@ -310,7 +288,7 @@ fn observability(field: &Field<'_>) -> Result<crate::manifest::model::Observabil
 
 fn traces(field: &Field<'_>) -> Result<crate::manifest::model::Traces, SchemaError> {
     use crate::manifest::model::{TraceFormat, Traces};
-    let mut f = Fields::of(field, &["format", "endpoint", "host", "retention"])?;
+    let mut f = Fields::of(field, schema::TRACES.keys)?;
     let format: TraceFormat = keyword(&f.require("format", "format: otel")?)?;
     let endpoint = f
         .take("endpoint")
@@ -342,7 +320,7 @@ fn traces(field: &Field<'_>) -> Result<crate::manifest::model::Traces, SchemaErr
 
 fn audit(field: &Field<'_>) -> Result<crate::manifest::model::Audit, SchemaError> {
     use crate::manifest::model::{Audit, AuditInclude};
-    let mut f = Fields::of(field, &["sink", "include"])?;
+    let mut f = Fields::of(field, schema::AUDIT.keys)?;
     let sink = nonempty_text(&f.require("sink", "sink: ./audit/")?, "./audit/")?;
     let include = optional_list(f.take("include"), keyword::<AuditInclude>)?;
     f.finish()?;
@@ -351,7 +329,7 @@ fn audit(field: &Field<'_>) -> Result<crate::manifest::model::Audit, SchemaError
 
 fn cost(field: &Field<'_>) -> Result<crate::manifest::model::Cost, SchemaError> {
     use crate::manifest::model::{Cost, CostReport};
-    let mut f = Fields::of(field, &["report"])?;
+    let mut f = Fields::of(field, schema::COST.keys)?;
     let report: CostReport = keyword(&f.require("report", "report: per-task")?)?;
     f.finish()?;
     Ok(Cost { report })
@@ -396,217 +374,6 @@ fn check_header(entries: &[Entry]) -> Result<(), SchemaError> {
         }
     }
     Ok(())
-}
-
-/// A value in the tree with its path and where its key (or element) starts.
-struct Field<'a> {
-    node: &'a Node,
-    path: FieldPath,
-    /// Where the key of this value is; `None` for the document root.
-    anchor: Option<Location>,
-}
-
-/// The keys of one mapping, checked against the schema's list.
-struct Fields<'a> {
-    path: FieldPath,
-    anchor: Option<Location>,
-    entries: &'a [Entry],
-    taken: Vec<bool>,
-}
-
-impl<'a> Fields<'a> {
-    /// Requires `field` to be a mapping whose keys are all in `allowed`.
-    fn of(field: &Field<'a>, allowed: &[&str]) -> Result<Self, SchemaError> {
-        let Value::Mapping(entries) = &field.node.value else {
-            return Err(type_mismatch(
-                field.node,
-                &field.path,
-                "マッピング",
-                &format!("{}: の下に `キー: 値` を並べる形", last_key(&field.path)),
-            ));
-        };
-        if let Some(entry) = entries
-            .iter()
-            .find(|entry| !allowed.contains(&entry.key.as_str()))
-        {
-            return Err(unknown_field(&field.path, entry, allowed));
-        }
-        Ok(Self {
-            path: field.path.clone(),
-            anchor: field.anchor,
-            entries,
-            taken: vec![false; entries.len()],
-        })
-    }
-
-    fn take(&mut self, key: &str) -> Option<Field<'a>> {
-        let index = self.entries.iter().position(|entry| entry.key == key)?;
-        self.taken[index] = true;
-        let entry = &self.entries[index];
-        Some(Field {
-            node: &entry.value,
-            path: self.path.field(key),
-            anchor: Some(entry.key_location),
-        })
-    }
-
-    fn require(&mut self, key: &str, example: &str) -> Result<Field<'a>, SchemaError> {
-        self.take(key).ok_or_else(|| {
-            self.missing(
-                key,
-                format!("必須の {key} がありません。"),
-                format!("{example} を追加してください。"),
-            )
-        })
-    }
-
-    fn missing(&self, key: &str, reason: String, fix: String) -> SchemaError {
-        SchemaError::new(
-            Kind::MissingField,
-            self.path.field(key),
-            self.anchor,
-            reason,
-            fix,
-        )
-    }
-
-    /// Fails when `key` is present, which is not allowed in this combination.
-    fn forbid(&mut self, key: &str, reason: String, fix: String) -> Result<(), SchemaError> {
-        match self.take(key) {
-            None => Ok(()),
-            Some(field) => Err(SchemaError::new(
-                Kind::ForbiddenField,
-                field.path,
-                field.anchor,
-                reason,
-                fix,
-            )),
-        }
-    }
-
-    /// Fails when a key passed the unknown-field check but was never read,
-    /// so that no accepted key is ever silently ignored.
-    fn finish(self) -> Result<(), SchemaError> {
-        match self
-            .entries
-            .iter()
-            .zip(&self.taken)
-            .find(|(_, taken)| !**taken)
-        {
-            None => Ok(()),
-            Some((entry, _)) => Err(SchemaError::new(
-                Kind::Internal,
-                self.path.field(&entry.key),
-                Some(entry.key_location),
-                format!(
-                    "内部エラー: {} が {} を読み取っていません。",
-                    names::COMMAND,
-                    entry.key
-                ),
-                format!(
-                    "{} の不具合です。この宣言を添えて報告してください。",
-                    names::COMMAND
-                ),
-            )),
-        }
-    }
-}
-
-fn last_key(path: &FieldPath) -> String {
-    match path.segments().last() {
-        Some(super::path::Segment::Field(name)) => name.clone(),
-        _ => path.to_string(),
-    }
-}
-
-/// The path as the subject of a sentence: `最上位` for the root, and a
-/// space before the particle that follows a path such as `tools[0]`.
-fn place(path: &FieldPath) -> String {
-    if path.is_root() {
-        "最上位".to_owned()
-    } else {
-        format!("{path} ")
-    }
-}
-
-/// `text` followed by a space when it ends in an ASCII character, so that
-/// a Japanese particle does not stick to a quoted value or a number.
-fn before_particle(text: &str) -> String {
-    if text.ends_with(|c: char| c.is_ascii_graphic()) {
-        format!("{text} ")
-    } else {
-        text.to_owned()
-    }
-}
-
-fn unknown_field(path: &FieldPath, entry: &Entry, allowed: &[&str]) -> SchemaError {
-    let key = &entry.key;
-    let list = allowed.join(", ");
-    let fix = match closest(key, allowed) {
-        Some(intended) => format!(
-            "{intended} の書き間違いではありませんか。{}に書けるフィールド: {list}",
-            place(path)
-        ),
-        None => format!(
-            "{key} を削除してください。{}に書けるフィールド: {list}",
-            place(path)
-        ),
-    };
-    SchemaError::new(
-        Kind::UnknownField,
-        path.field(key),
-        Some(entry.key_location),
-        format!(
-            "未知のフィールド {key} があります。書き間違いで権限が意図せず緩むのを防ぐため、未知のフィールドはエラーにしています。"
-        ),
-        fix,
-    )
-}
-/// How a node looks in an error message.
-fn describe(node: &Node) -> String {
-    match &node.value {
-        Value::Scalar(scalar) => match scalar.resolve() {
-            Resolved::Null => "値なし（null）".to_owned(),
-            Resolved::Str(text) => format!("文字列 \"{text}\""),
-            other => format!("{} {}", other.type_name(), scalar.text),
-        },
-        other => other.type_name().to_owned(),
-    }
-}
-
-fn type_mismatch(node: &Node, path: &FieldPath, expected: &str, example: &str) -> SchemaError {
-    let resolved = match &node.value {
-        Value::Scalar(scalar) => Some((scalar, scalar.resolve())),
-        _ => None,
-    };
-    let fix = match resolved {
-        Some((_, Resolved::Null)) => format!("値を書いてください（例: {example}）。"),
-        Some((scalar, Resolved::Bool(_) | Resolved::Int(_) | Resolved::Float(_)))
-            if expected == "文字列" =>
-        {
-            format!("\"{}\" のように引用符で囲んでください。", scalar.text)
-        }
-        Some((_, Resolved::Str(_))) if expected == "真偽値" => {
-            "true か false を書いてください（YAML 1.2 では yes/no/on/off や引用符で囲んだ値は真偽値ではありません）。"
-                .to_owned()
-        }
-        Some((scalar, Resolved::Str(text)))
-            if !scalar.plain && matches!(expected, "整数" | "数値") =>
-        {
-            format!("引用符を外して {text} と書いてください。")
-        }
-        _ => format!("{example} のように書いてください。"),
-    };
-    SchemaError::new(
-        Kind::TypeMismatch,
-        path.clone(),
-        Some(node.location),
-        format!(
-            "{expected}が必要ですが、{}が書かれています。",
-            before_particle(&describe(node))
-        ),
-        fix,
-    )
 }
 
 fn invalid(field: &Field<'_>, invalid: Invalid) -> SchemaError {
@@ -836,7 +603,7 @@ fn default_text(raw: &str, path: &FieldPath) -> Result<Text, SchemaError> {
 }
 
 fn metadata(field: &Field<'_>) -> Result<Metadata, SchemaError> {
-    let mut f = Fields::of(field, &["name", "description"])?;
+    let mut f = Fields::of(field, schema::METADATA.keys)?;
     let name = name(
         &f.require("name", "name: doc-summarizer")?,
         "doc-summarizer",
@@ -850,7 +617,7 @@ fn metadata(field: &Field<'_>) -> Result<Metadata, SchemaError> {
 }
 
 fn model(field: &Field<'_>) -> Result<Model, SchemaError> {
-    let mut f = Fields::of(field, &["provider", "name", "credential", "endpoint"])?;
+    let mut f = Fields::of(field, schema::MODEL.keys)?;
     let provider: Provider = keyword(&f.require("provider", "provider: anthropic")?)?;
     let name = nonempty_text(
         &f.require("name", "name: claude-sonnet-4-5")?,
@@ -896,10 +663,7 @@ fn model(field: &Field<'_>) -> Result<Model, SchemaError> {
 }
 
 fn runtime(field: &Field<'_>) -> Result<Runtime, SchemaError> {
-    let mut f = Fields::of(
-        field,
-        &["backend", "image", "resources", "filesystem", "network"],
-    )?;
+    let mut f = Fields::of(field, schema::RUNTIME.keys)?;
     let backend: Backend = keyword(&f.require("backend", "backend: docker")?)?;
     let image_field = f.require("image", "image: ghcr.io/example/agent-runtime:1.4.0")?;
     let image = Image::parse(text(&image_field, "ghcr.io/example/agent-runtime:1.4.0")?)
@@ -928,7 +692,7 @@ fn runtime(field: &Field<'_>) -> Result<Runtime, SchemaError> {
 }
 
 fn resources(field: &Field<'_>) -> Result<Resources, SchemaError> {
-    let mut f = Fields::of(field, &["cpu", "memory", "timeout"])?;
+    let mut f = Fields::of(field, schema::RESOURCES.keys)?;
     let cpu = f
         .take("cpu")
         .map(|c| parsed(&c, "\"1\"", Cpus::parse))
@@ -964,7 +728,7 @@ fn default_filesystem(runtime: &FieldPath) -> Result<Filesystem, SchemaError> {
 }
 
 fn filesystem(field: &Field<'_>) -> Result<Filesystem, SchemaError> {
-    let mut f = Fields::of(field, &["workspace", "mounts", "tmp_size"])?;
+    let mut f = Fields::of(field, schema::FILESYSTEM.keys)?;
     let defaults = default_filesystem(&field.path)?;
     let workspace = match f.take("workspace") {
         Some(w) => workspace(&w)?,
@@ -985,7 +749,7 @@ fn filesystem(field: &Field<'_>) -> Result<Filesystem, SchemaError> {
 }
 
 fn workspace(field: &Field<'_>) -> Result<Workspace, SchemaError> {
-    let mut f = Fields::of(field, &["path", "mode"])?;
+    let mut f = Fields::of(field, schema::WORKSPACE.keys)?;
     let path = match f.take("path") {
         Some(p) => nonempty_text(&p, "./workspace")?,
         None => default_text(DEFAULT_WORKSPACE, &field.path)?,
@@ -1000,7 +764,7 @@ fn workspace(field: &Field<'_>) -> Result<Workspace, SchemaError> {
 }
 
 fn mount(field: &Field<'_>) -> Result<Mount, SchemaError> {
-    let mut f = Fields::of(field, &["path", "mode"])?;
+    let mut f = Fields::of(field, schema::MOUNT.keys)?;
     let path = nonempty_text(&f.require("path", "path: ./docs")?, "./docs")?;
     let mode = f
         .take("mode")
@@ -1012,7 +776,7 @@ fn mount(field: &Field<'_>) -> Result<Mount, SchemaError> {
 }
 
 fn network(field: &Field<'_>) -> Result<Network, SchemaError> {
-    let mut f = Fields::of(field, &["egress", "dns", "dns_filter"])?;
+    let mut f = Fields::of(field, schema::NETWORK.keys)?;
     let egress = optional_list(f.take("egress"), egress)?;
     let dns = f
         .take("dns")
@@ -1032,16 +796,7 @@ fn network(field: &Field<'_>) -> Result<Network, SchemaError> {
 }
 
 fn dns_filter(field: &Field<'_>) -> Result<DnsFilter, SchemaError> {
-    let mut f = Fields::of(
-        field,
-        &[
-            "enabled",
-            "unbound",
-            "subnet",
-            "unbound_address",
-            "proxy_address",
-        ],
-    )?;
+    let mut f = Fields::of(field, schema::DNS_FILTER.keys)?;
     let enabled = f
         .take("enabled")
         .map(|value| boolean(&value, "true"))
@@ -1268,7 +1023,7 @@ fn unbound_package(field: &Field<'_>) -> Result<String, SchemaError> {
 }
 
 fn egress(field: &Field<'_>) -> Result<Egress, SchemaError> {
-    let mut f = Fields::of(field, &["host", "port", "purpose"])?;
+    let mut f = Fields::of(field, schema::EGRESS.keys)?;
     let host_field = f.require("host", "host: api.anthropic.com")?;
     let host = Host::parse(text(&host_field, "api.anthropic.com")?)
         .map_err(|err| invalid(&host_field, err))?;
@@ -1314,23 +1069,7 @@ fn purpose(field: &Field<'_>) -> Result<Purpose, SchemaError> {
 }
 
 fn tool(field: &Field<'_>) -> Result<Tool<Draft>, SchemaError> {
-    let mut f = Fields::of(
-        field,
-        &[
-            "name",
-            "source",
-            "command",
-            "url",
-            "permissions",
-            "input_trust",
-            "credentials",
-            "approval",
-            "requires_scope",
-            "description",
-            "version",
-            "digest",
-        ],
-    )?;
+    let mut f = Fields::of(field, schema::TOOL.keys)?;
     let name = name(&f.require("name", "name: doc-search")?, "doc-search")?;
     let kind: ToolSourceKind = keyword(&f.require("source", "source: mcp")?)?;
     let source = match kind {
@@ -1486,7 +1225,7 @@ fn argv(field: &Field<'_>) -> Result<Argv, SchemaError> {
 }
 
 fn permissions(field: &Field<'_>) -> Result<ToolPermissions, SchemaError> {
-    let mut f = Fields::of(field, &["filesystem", "network", "irreversible"])?;
+    let mut f = Fields::of(field, schema::PERMISSIONS.keys)?;
     let filesystem = f
         .take("filesystem")
         .map(|v| keyword(&v))
@@ -1515,13 +1254,7 @@ fn scope(field: &Field<'_>) -> Result<Scope, SchemaError> {
 
 #[allow(clippy::too_many_lines)]
 fn credential(field: &Field<'_>) -> Result<Credential, SchemaError> {
-    let mut f = Fields::of(
-        field,
-        &[
-            "name", "source", "env", "path", "ref", "scope", "lifetime", "max_ttl", "inject",
-            "preset",
-        ],
-    )?;
+    let mut f = Fields::of(field, schema::CREDENTIAL.keys)?;
     let name = name(
         &f.require("name", "name: anthropic-api-key")?,
         "anthropic-api-key",
@@ -1635,19 +1368,7 @@ fn preset_name(field: &Field<'_>) -> Result<PresetName, SchemaError> {
 }
 
 fn proxy_preset(field: &Field<'_>) -> Result<ProxyPreset, SchemaError> {
-    let mut f = Fields::of(
-        field,
-        &[
-            "name",
-            "header",
-            "format",
-            "upstream",
-            "port",
-            "path_prefix",
-            "base_url_env",
-            "placeholder_env",
-        ],
-    )?;
+    let mut f = Fields::of(field, schema::PROXY_PRESET.keys)?;
     let name_field = f.require("name", "name: my-api")?;
     let name = name(&name_field, "my-api")?;
     if PresetName::parse(name.as_str())
@@ -1774,7 +1495,7 @@ fn default_approvals() -> Approvals {
 }
 
 fn approvals(field: &Field<'_>) -> Result<Approvals, SchemaError> {
-    let mut f = Fields::of(field, &["default", "approvers", "timeout"])?;
+    let mut f = Fields::of(field, schema::APPROVALS.keys)?;
     let defaults = default_approvals();
     let default = f
         .take("default")
@@ -1796,10 +1517,10 @@ fn approvals(field: &Field<'_>) -> Result<Approvals, SchemaError> {
 }
 
 fn limits(field: &Field<'_>) -> Result<DraftLimits, SchemaError> {
-    let mut f = Fields::of(field, &["cost", "time", "tool_calls"])?;
+    let mut f = Fields::of(field, schema::LIMITS.keys)?;
     let cost = match f.take("cost") {
         Some(c) => {
-            let mut cf = Fields::of(&c, &["per_task_usd", "per_day_usd"])?;
+            let mut cf = Fields::of(&c, schema::COST_LIMITS.keys)?;
             let usd = |field: Field<'_>| -> Result<Usd, SchemaError> {
                 Usd::new(number(&field, "2.00")?).map_err(|err| invalid(&field, err))
             };
@@ -1818,7 +1539,7 @@ fn limits(field: &Field<'_>) -> Result<DraftLimits, SchemaError> {
     };
     let time = match f.take("time") {
         Some(t) => {
-            let mut tf = Fields::of(&t, &["per_task"])?;
+            let mut tf = Fields::of(&t, schema::TIME_LIMITS.keys)?;
             let per_task = tf
                 .take("per_task")
                 .map(|p| parsed(&p, "30m", Duration::parse))
@@ -1830,7 +1551,7 @@ fn limits(field: &Field<'_>) -> Result<DraftLimits, SchemaError> {
     };
     let tool_calls = match f.take("tool_calls") {
         Some(t) => {
-            let mut tf = Fields::of(&t, &["per_task"])?;
+            let mut tf = Fields::of(&t, schema::TOOL_CALL_LIMITS.keys)?;
             let per_task = match tf.take("per_task") {
                 Some(p) => {
                     let value = integer(&p, "200")?;
@@ -1864,7 +1585,7 @@ fn limits(field: &Field<'_>) -> Result<DraftLimits, SchemaError> {
 }
 
 fn verification(field: &Field<'_>) -> Result<Verification, SchemaError> {
-    let mut f = Fields::of(field, &["policy_tests", "injection_tests", "eval"])?;
+    let mut f = Fields::of(field, schema::VERIFICATION.keys)?;
     let policy_tests = f
         .take("policy_tests")
         .map(|p| nonempty_text(&p, "./tests/policy/"))
@@ -1883,7 +1604,7 @@ fn verification(field: &Field<'_>) -> Result<Verification, SchemaError> {
 }
 
 fn eval(field: &Field<'_>) -> Result<Eval, SchemaError> {
-    let mut f = Fields::of(field, &["command", "required_on_permission_increase"])?;
+    let mut f = Fields::of(field, schema::EVAL.keys)?;
     let command = argv(&f.require("command", "command: [\"promptfoo\", \"eval\"]")?)?;
     let required_on_permission_increase = f
         .take("required_on_permission_increase")
@@ -1898,7 +1619,7 @@ fn eval(field: &Field<'_>) -> Result<Eval, SchemaError> {
 }
 
 fn boundary(field: &Field<'_>) -> Result<BoundaryRef, SchemaError> {
-    let mut f = Fields::of(field, &["ref"])?;
+    let mut f = Fields::of(field, schema::BOUNDARY_REF.keys)?;
     let reference = nonempty_text(
         &f.require("ref", "ref: ./boundary.yaml")?,
         "./boundary.yaml",
@@ -1908,7 +1629,7 @@ fn boundary(field: &Field<'_>) -> Result<BoundaryRef, SchemaError> {
 }
 
 fn waiver(field: &Field<'_>) -> Result<Waiver, SchemaError> {
-    let mut f = Fields::of(field, &["rule", "path", "reason", "expires", "approved_by"])?;
+    let mut f = Fields::of(field, schema::WAIVER.keys)?;
     let rule_field = f.require("rule", "rule: HARNESS-E005")?;
     let rule_raw = literal(&rule_field, "HARNESS-E005")?;
     let rule = RuleId::parse(rule_raw).ok_or_else(|| {

@@ -2,10 +2,20 @@
 
 use super::model::{Boundary, BoundaryLimits, Conditions};
 use crate::manifest::error::{SchemaError, SchemaErrorKind};
+use crate::manifest::fields::{Field, Fields};
 use crate::manifest::model::Inject;
 use crate::manifest::path::FieldPath;
+use crate::manifest::schema_def::boundary as schema;
 use crate::manifest::values::{Duration, Usd};
 use crate::manifest::yaml::{self, Node, Resolved, Value};
+
+fn root_field(node: &Node) -> Field<'_> {
+    Field {
+        node,
+        path: FieldPath::root(),
+        anchor: None,
+    }
+}
 
 /// Parses boundary file text.
 ///
@@ -18,39 +28,63 @@ pub fn parse(text: &str) -> Result<Boundary, SchemaError> {
 }
 
 fn decode(root: &Node) -> Result<Boundary, SchemaError> {
-    let path = FieldPath::root();
-    let Value::Mapping(entries) = &root.value else {
-        return Err(SchemaError::new(
-            SchemaErrorKind::TypeMismatch,
-            path,
-            Some(root.location),
-            "boundary はマッピングで書いてください。",
-            "apiVersion: harness/v1\nkind: AgentBoundary\n...",
-        ));
-    };
+    let field = root_field(root);
+    let mut f = Fields::of(&field, schema::ROOT.keys)?;
+    require_header(&mut f)?;
 
-    require_header(entries)?;
+    let metadata = f.require(
+        "metadata",
+        "metadata:\n  name: platform-default\n  owner: team:platform",
+    )?;
+    let mut metadata_fields = Fields::of(&metadata, schema::METADATA.keys)?;
+    let name = string_node(
+        metadata_fields
+            .require("name", "name: platform-default")?
+            .node,
+        &metadata.path.field("name"),
+    )?;
+    let owner = string_node(
+        metadata_fields
+            .require("owner", "owner: team:platform")?
+            .node,
+        &metadata.path.field("owner"),
+    )?;
+    metadata_fields.finish()?;
 
-    let metadata = mapping_field(entries, "metadata", &path)?;
-    let name = string_field(metadata.1, "name", &metadata.0)?;
-    let owner = string_field(metadata.1, "owner", &metadata.0)?;
-
-    let caps = mapping_field(entries, "capabilities", &path)?;
-    let allow = string_list(caps.1, "allow", &caps.0)?;
-    let deny = optional_string_list(caps.1, "deny", &caps.0)?;
-
-    let conditions = match find(entries, "conditions") {
-        Some(node) => decode_conditions(node, &path.field("conditions"))?,
-        None => Conditions::default(),
-    };
-    let limits = match find(entries, "limits") {
-        Some(node) => decode_limits(node, &path.field("limits"))?,
-        None => BoundaryLimits::default(),
-    };
-    let traces_allow_formats = match find(entries, "observability") {
-        Some(node) => decode_trace_formats(node, &path.field("observability"))?,
+    let caps = f.require(
+        "capabilities",
+        "capabilities:\n  allow: [\"fs:./workspace:read-write\"]",
+    )?;
+    let mut cap_fields = Fields::of(&caps, schema::CAPABILITIES.keys)?;
+    let allow = sequence_of_strings(
+        cap_fields
+            .require("allow", "allow: [\"tool:*:read\"]")?
+            .node,
+        &caps.path.field("allow"),
+    )?;
+    let deny = match cap_fields.take("deny") {
+        Some(node) => sequence_of_strings(node.node, &caps.path.field("deny"))?,
         None => Vec::new(),
     };
+    cap_fields.finish()?;
+
+    let conditions = match f.take("conditions") {
+        Some(node) => decode_conditions(&node)?,
+        None => Conditions::default(),
+    };
+    let limits = match f.take("limits") {
+        Some(node) => decode_limits(&node)?,
+        None => BoundaryLimits::default(),
+    };
+    let traces_allow_formats = match f.take("observability") {
+        Some(node) => decode_trace_formats(&node)?,
+        None => Vec::new(),
+    };
+    let max_persistence = match f.take("context") {
+        Some(node) => decode_max_persistence(&node)?,
+        None => None,
+    };
+    f.finish()?;
 
     Ok(Boundary {
         name,
@@ -60,92 +94,60 @@ fn decode(root: &Node) -> Result<Boundary, SchemaError> {
         conditions,
         limits,
         traces_allow_formats,
-        max_persistence: match find(entries, "context") {
-            Some(node) => decode_max_persistence(node, &path.field("context"))?,
-            None => None,
-        },
+        max_persistence,
     })
 }
 
-fn decode_max_persistence(node: &Node, path: &FieldPath) -> Result<Option<String>, SchemaError> {
-    let Value::Mapping(entries) = &node.value else {
-        return Err(SchemaError::new(
-            SchemaErrorKind::TypeMismatch,
-            path.clone(),
-            Some(node.location),
-            "context はマッピングで書いてください。",
-            "context:\n  memory:\n    max_persistence: session",
-        ));
-    };
-    let Some(memory) = find(entries, "memory") else {
+fn decode_max_persistence(field: &Field<'_>) -> Result<Option<String>, SchemaError> {
+    let mut f = Fields::of(field, schema::CONTEXT.keys)?;
+    let Some(memory) = f.take("memory") else {
+        f.finish()?;
         return Ok(None);
     };
-    let Value::Mapping(memory_entries) = &memory.value else {
-        return Err(SchemaError::new(
-            SchemaErrorKind::TypeMismatch,
-            path.field("memory"),
-            Some(memory.location),
-            "memory はマッピングで書いてください。",
-            "memory:\n  max_persistence: session",
-        ));
+    let mut memory_fields = Fields::of(&memory, schema::MEMORY.keys)?;
+    let value = match memory_fields.take("max_persistence") {
+        Some(node) => Some(scalar_str(node.node, &node.path)?.to_owned()),
+        None => None,
     };
-    match find(memory_entries, "max_persistence") {
-        Some(value) => Ok(Some(
-            scalar_str(value, &path.field("memory").field("max_persistence"))?.to_owned(),
-        )),
-        None => Ok(None),
-    }
+    memory_fields.finish()?;
+    f.finish()?;
+    Ok(value)
 }
 
-fn decode_trace_formats(node: &Node, path: &FieldPath) -> Result<Vec<String>, SchemaError> {
-    let Value::Mapping(entries) = &node.value else {
-        return Err(SchemaError::new(
-            SchemaErrorKind::TypeMismatch,
-            path.clone(),
-            Some(node.location),
-            "observability はマッピングで書いてください。",
-            "observability:\n  traces:\n    allow_formats: [otel, jsonl]",
-        ));
-    };
-    let (traces_path, traces) = mapping_field(entries, "traces", path)?;
-    string_list(traces, "allow_formats", &traces_path)
+fn decode_trace_formats(field: &Field<'_>) -> Result<Vec<String>, SchemaError> {
+    let mut f = Fields::of(field, schema::OBSERVABILITY.keys)?;
+    let traces = f.require("traces", "traces:\n    allow_formats: [otel, jsonl]")?;
+    let mut traces_fields = Fields::of(&traces, schema::TRACES.keys)?;
+    let formats = sequence_of_strings(
+        traces_fields
+            .require("allow_formats", "allow_formats: [otel, jsonl]")?
+            .node,
+        &traces.path.field("allow_formats"),
+    )?;
+    traces_fields.finish()?;
+    f.finish()?;
+    Ok(formats)
 }
 
-fn require_header(entries: &[crate::manifest::yaml::Entry]) -> Result<(), SchemaError> {
-    let api = find(entries, "apiVersion").ok_or_else(|| {
-        SchemaError::new(
-            SchemaErrorKind::MissingField,
-            FieldPath::root().field("apiVersion"),
-            None,
-            "apiVersion がありません。",
-            "apiVersion: harness/v1 を書いてください。",
-        )
-    })?;
-    let api_text = scalar_str(api, &FieldPath::root().field("apiVersion"))?;
+fn require_header(fields: &mut Fields<'_>) -> Result<(), SchemaError> {
+    let api = fields.require("apiVersion", "apiVersion: harness/v1")?;
+    let api_text = scalar_str(api.node, &api.path)?;
     if api_text != "harness/v1" {
         return Err(SchemaError::new(
             SchemaErrorKind::ApiVersion,
-            FieldPath::root().field("apiVersion"),
-            Some(api.location),
+            api.path,
+            Some(api.node.location),
             format!("apiVersion \"{api_text}\" はこの版では扱えません。"),
             "apiVersion: harness/v1 を書いてください。",
         ));
     }
-    let kind = find(entries, "kind").ok_or_else(|| {
-        SchemaError::new(
-            SchemaErrorKind::MissingField,
-            FieldPath::root().field("kind"),
-            None,
-            "kind がありません。",
-            "kind: AgentBoundary を書いてください。",
-        )
-    })?;
-    let kind_text = scalar_str(kind, &FieldPath::root().field("kind"))?;
+    let kind = fields.require("kind", "kind: AgentBoundary")?;
+    let kind_text = scalar_str(kind.node, &kind.path)?;
     if kind_text != "AgentBoundary" {
         return Err(SchemaError::new(
             SchemaErrorKind::Kind,
-            FieldPath::root().field("kind"),
-            Some(kind.location),
+            kind.path,
+            Some(kind.node.location),
             format!("kind \"{kind_text}\" は AgentBoundary ではありません。"),
             "kind: AgentBoundary を書いてください。",
         ));
@@ -153,174 +155,56 @@ fn require_header(entries: &[crate::manifest::yaml::Entry]) -> Result<(), Schema
     Ok(())
 }
 
-fn decode_conditions(node: &Node, path: &FieldPath) -> Result<Conditions, SchemaError> {
-    let Value::Mapping(entries) = &node.value else {
-        return Err(SchemaError::new(
-            SchemaErrorKind::TypeMismatch,
-            path.clone(),
-            Some(node.location),
-            "conditions はマッピングで書いてください。",
-            "irreversible_requires_approval: true",
-        ));
-    };
+fn decode_conditions(field: &Field<'_>) -> Result<Conditions, SchemaError> {
+    let mut f = Fields::of(field, schema::CONDITIONS.keys)?;
     let mut conditions = Conditions::default();
-    if let Some(n) = find(entries, "irreversible_requires_approval") {
-        conditions.irreversible_requires_approval =
-            bool_field(n, &path.field("irreversible_requires_approval"))?;
+    if let Some(n) = f.take("irreversible_requires_approval") {
+        conditions.irreversible_requires_approval = bool_field(n.node, &n.path)?;
     }
-    if let Some(n) = find(
-        entries,
-        "untrusted_reader_with_external_sender_requires_approval",
-    ) {
-        conditions.untrusted_reader_with_external_sender_requires_approval = bool_field(
-            n,
-            &path.field("untrusted_reader_with_external_sender_requires_approval"),
-        )?;
+    if let Some(n) = f.take("untrusted_reader_with_external_sender_requires_approval") {
+        conditions.untrusted_reader_with_external_sender_requires_approval =
+            bool_field(n.node, &n.path)?;
     }
-    if let Some(n) = find(entries, "credential_inject") {
-        conditions.credential_inject = inject_list(n, &path.field("credential_inject"))?;
+    if let Some(n) = f.take("credential_inject") {
+        conditions.credential_inject = inject_list(n.node, &n.path)?;
     }
+    f.finish()?;
     Ok(conditions)
 }
 
-fn decode_limits(node: &Node, path: &FieldPath) -> Result<BoundaryLimits, SchemaError> {
-    let Value::Mapping(entries) = &node.value else {
-        return Err(SchemaError::new(
-            SchemaErrorKind::TypeMismatch,
-            path.clone(),
-            Some(node.location),
-            "limits はマッピングで書いてください。",
-            "cost:\n  per_task_usd_max: 5.00",
-        ));
-    };
+fn decode_limits(field: &Field<'_>) -> Result<BoundaryLimits, SchemaError> {
+    let mut f = Fields::of(field, schema::LIMITS.keys)?;
     let mut limits = BoundaryLimits::default();
-    if let Some(cost) = find(entries, "cost") {
-        let cost_path = path.field("cost");
-        let Value::Mapping(cost_entries) = &cost.value else {
-            return Err(SchemaError::new(
-                SchemaErrorKind::TypeMismatch,
-                cost_path,
-                Some(cost.location),
-                "limits.cost はマッピングで書いてください。",
-                "per_task_usd_max: 5.00",
-            ));
-        };
-        if let Some(n) = find(cost_entries, "per_task_usd_max") {
-            limits.per_task_usd_max = Some(usd_field(n, &cost_path.field("per_task_usd_max"))?);
+    if let Some(cost) = f.take("cost") {
+        let mut cost_fields = Fields::of(&cost, schema::COST_LIMITS.keys)?;
+        if let Some(n) = cost_fields.take("per_task_usd_max") {
+            limits.per_task_usd_max = Some(usd_field(n.node, &n.path)?);
         }
-        if let Some(n) = find(cost_entries, "per_day_usd_max") {
-            limits.per_day_usd_max = Some(usd_field(n, &cost_path.field("per_day_usd_max"))?);
+        if let Some(n) = cost_fields.take("per_day_usd_max") {
+            limits.per_day_usd_max = Some(usd_field(n.node, &n.path)?);
         }
+        cost_fields.finish()?;
     }
-    if let Some(time) = find(entries, "time") {
-        let time_path = path.field("time");
-        let Value::Mapping(time_entries) = &time.value else {
-            return Err(SchemaError::new(
-                SchemaErrorKind::TypeMismatch,
-                time_path,
-                Some(time.location),
-                "limits.time はマッピングで書いてください。",
-                "per_task_max: 1h",
-            ));
-        };
-        if let Some(n) = find(time_entries, "per_task_max") {
-            limits.per_task_max = Some(duration_field(n, &time_path.field("per_task_max"))?);
+    if let Some(time) = f.take("time") {
+        let mut time_fields = Fields::of(&time, schema::TIME_LIMITS.keys)?;
+        if let Some(n) = time_fields.take("per_task_max") {
+            limits.per_task_max = Some(duration_field(n.node, &n.path)?);
         }
+        time_fields.finish()?;
     }
-    if let Some(calls) = find(entries, "tool_calls") {
-        let calls_path = path.field("tool_calls");
-        let Value::Mapping(call_entries) = &calls.value else {
-            return Err(SchemaError::new(
-                SchemaErrorKind::TypeMismatch,
-                calls_path,
-                Some(calls.location),
-                "limits.tool_calls はマッピングで書いてください。",
-                "per_task_max: 500",
-            ));
-        };
-        if let Some(n) = find(call_entries, "per_task_max") {
-            limits.tool_calls_per_task_max = Some(u32_field(n, &calls_path.field("per_task_max"))?);
+    if let Some(calls) = f.take("tool_calls") {
+        let mut call_fields = Fields::of(&calls, schema::TOOL_CALL_LIMITS.keys)?;
+        if let Some(n) = call_fields.take("per_task_max") {
+            limits.tool_calls_per_task_max = Some(u32_field(n.node, &n.path)?);
         }
+        call_fields.finish()?;
     }
+    f.finish()?;
     Ok(limits)
 }
 
-fn find<'a>(entries: &'a [crate::manifest::yaml::Entry], key: &str) -> Option<&'a Node> {
-    entries.iter().find(|e| e.key == key).map(|e| &e.value)
-}
-
-fn mapping_field<'a>(
-    entries: &'a [crate::manifest::yaml::Entry],
-    key: &str,
-    parent: &FieldPath,
-) -> Result<(FieldPath, &'a [crate::manifest::yaml::Entry]), SchemaError> {
-    let path = parent.field(key);
-    let node = find(entries, key).ok_or_else(|| {
-        SchemaError::new(
-            SchemaErrorKind::MissingField,
-            path.clone(),
-            None,
-            format!("{key} がありません。"),
-            format!("{key}: ... を書いてください。"),
-        )
-    })?;
-    let Value::Mapping(inner) = &node.value else {
-        return Err(SchemaError::new(
-            SchemaErrorKind::TypeMismatch,
-            path,
-            Some(node.location),
-            format!("{key} はマッピングで書いてください。"),
-            format!("{key}:\n  ..."),
-        ));
-    };
-    Ok((path, inner))
-}
-
-fn string_field(
-    entries: &[crate::manifest::yaml::Entry],
-    key: &str,
-    parent: &FieldPath,
-) -> Result<String, SchemaError> {
-    let path = parent.field(key);
-    let node = find(entries, key).ok_or_else(|| {
-        SchemaError::new(
-            SchemaErrorKind::MissingField,
-            path.clone(),
-            None,
-            format!("{key} がありません。"),
-            format!("{key}: value を書いてください。"),
-        )
-    })?;
-    scalar_str(node, &path).map(str::to_owned)
-}
-
-fn string_list(
-    entries: &[crate::manifest::yaml::Entry],
-    key: &str,
-    parent: &FieldPath,
-) -> Result<Vec<String>, SchemaError> {
-    let path = parent.field(key);
-    let node = find(entries, key).ok_or_else(|| {
-        SchemaError::new(
-            SchemaErrorKind::MissingField,
-            path.clone(),
-            None,
-            format!("{key} がありません。"),
-            format!("{key}: [\"tool:*:read\"]"),
-        )
-    })?;
-    sequence_of_strings(node, &path)
-}
-
-fn optional_string_list(
-    entries: &[crate::manifest::yaml::Entry],
-    key: &str,
-    parent: &FieldPath,
-) -> Result<Vec<String>, SchemaError> {
-    match find(entries, key) {
-        Some(node) => sequence_of_strings(node, &parent.field(key)),
-        None => Ok(Vec::new()),
-    }
+fn string_node(node: &Node, path: &FieldPath) -> Result<String, SchemaError> {
+    scalar_str(node, path).map(str::to_owned)
 }
 
 fn sequence_of_strings(node: &Node, path: &FieldPath) -> Result<Vec<String>, SchemaError> {
@@ -519,5 +403,40 @@ limits:
         assert_eq!(b.deny, vec!["approval-bypass:*"]);
         assert!(b.conditions.irreversible_requires_approval);
         assert!((b.limits.per_task_usd_max.unwrap().get() - 5.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected_at_every_level() {
+        use crate::manifest::error::SchemaErrorKind;
+        for (from, to) in [
+            ("kind: AgentBoundary", "kind: AgentBoundary\nextra: true"),
+            (
+                "  owner: team:platform",
+                "  owner: team:platform\n  extra: true",
+            ),
+            ("  deny:", "  extra: true\n  deny:"),
+            (
+                "  irreversible_requires_approval: true",
+                "  extra: true\n  irreversible_requires_approval: true",
+            ),
+            ("  cost:", "  extra: true\n  cost:"),
+            (
+                "    per_task_usd_max: 5.00",
+                "    extra: true\n    per_task_usd_max: 5.00",
+            ),
+        ] {
+            let err = parse(&EXAMPLE.replace(from, to)).unwrap_err();
+            assert_eq!(err.kind, SchemaErrorKind::UnknownField, "{to}");
+        }
+
+        let with_obs = format!(
+            "{EXAMPLE}observability:\n  traces:\n    allow_formats: [jsonl]\n    extra: true\n"
+        );
+        let err = parse(&with_obs).unwrap_err();
+        assert_eq!(err.kind, SchemaErrorKind::UnknownField);
+
+        let with_context = format!("{EXAMPLE}context:\n  memory:\n    extra: true\n");
+        let err = parse(&with_context).unwrap_err();
+        assert_eq!(err.kind, SchemaErrorKind::UnknownField);
     }
 }

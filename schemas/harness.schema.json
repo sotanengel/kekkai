@@ -1,0 +1,1201 @@
+{
+  "$id": "https://raw.githubusercontent.com/sotanengel/kekkai/main/schemas/harness.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Agent environment declaration (`harness.yaml`).",
+  "properties": {
+    "apiVersion": {
+      "const": "harness/v1",
+      "description": "Manifest format version. Only harness/v1 is accepted.",
+      "type": "string"
+    },
+    "approvals": {
+      "additionalProperties": false,
+      "description": "Default approval gate. Omitting the block uses required-for-irreversible.",
+      "properties": {
+        "approvers": {
+          "default": [],
+          "description": "Approver identifiers.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "default": {
+          "default": "required-for-irreversible",
+          "description": "required-for-irreversible, required-for-all, or none.",
+          "enum": [
+            "required-for-irreversible",
+            "required-for-all",
+            "none"
+          ],
+          "type": "string"
+        },
+        "timeout": {
+          "default": "24h",
+          "description": "How long an approval may wait.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "boundary": {
+      "additionalProperties": false,
+      "description": "Path to the organisation boundary file.",
+      "properties": {
+        "ref": {
+          "description": "Path to boundary.yaml, relative to the manifest.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "type": "object"
+    },
+    "context": {
+      "additionalProperties": false,
+      "description": "Memory and session-state persistence.",
+      "properties": {
+        "memory": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "persistence": {
+                    "const": "persistent"
+                  }
+                },
+                "required": [
+                  "persistence"
+                ]
+              },
+              "then": {
+                "required": [
+                  "retention"
+                ]
+              }
+            }
+          ],
+          "description": "Memory persistence.",
+          "properties": {
+            "path": {
+              "description": "Persistent memory path.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "persistence": {
+              "default": "session",
+              "description": "none, session, or persistent.",
+              "enum": [
+                "none",
+                "session",
+                "persistent"
+              ],
+              "type": "string"
+            },
+            "retention": {
+              "description": "Required when persistence is persistent.",
+              "type": "string"
+            },
+            "untrusted_write": {
+              "default": "deny",
+              "description": "deny or allow.",
+              "enum": [
+                "deny",
+                "allow"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "session_state": {
+          "additionalProperties": false,
+          "description": "Session state rollback behaviour.",
+          "properties": {
+            "on_rollback": {
+              "default": "keep",
+              "description": "keep, snapshot, or discard.",
+              "enum": [
+                "keep",
+                "snapshot",
+                "discard"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "description": "Session state path.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "credentials": {
+      "default": [],
+      "description": "Named credentials. Values never belong in this file.",
+      "items": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "env"
+                }
+              },
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "properties": {
+                "path": false,
+                "ref": false
+              },
+              "required": [
+                "env"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "file"
+                }
+              },
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "properties": {
+                "env": false,
+                "ref": false
+              },
+              "required": [
+                "path"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "vault-ref"
+                }
+              },
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "properties": {
+                "env": false,
+                "path": false
+              },
+              "required": [
+                "ref"
+              ]
+            }
+          },
+          {
+            "else": {
+              "properties": {
+                "max_ttl": false
+              }
+            },
+            "if": {
+              "properties": {
+                "lifetime": {
+                  "const": "short-lived"
+                }
+              },
+              "required": [
+                "lifetime"
+              ]
+            },
+            "then": {
+              "required": [
+                "max_ttl"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "inject": {
+                  "enum": [
+                    "env",
+                    "file"
+                  ]
+                }
+              },
+              "required": [
+                "inject"
+              ]
+            },
+            "then": {
+              "properties": {
+                "preset": false
+              }
+            }
+          }
+        ],
+        "description": "A named credential. The value is never written here.",
+        "properties": {
+          "env": {
+            "description": "Environment variable. Required when source is env.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "inject": {
+            "default": "egress-proxy",
+            "description": "egress-proxy, env, or file.",
+            "enum": [
+              "egress-proxy",
+              "env",
+              "file"
+            ],
+            "type": "string"
+          },
+          "lifetime": {
+            "default": "session",
+            "description": "session, short-lived, or long-lived.",
+            "enum": [
+              "session",
+              "short-lived",
+              "long-lived"
+            ],
+            "type": "string"
+          },
+          "max_ttl": {
+            "description": "Required when lifetime is short-lived.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Unique credential name.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "path": {
+            "description": "File path. Required when source is file.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "preset": {
+            "description": "claude-code, codex, gemini-cli, or a proxy_presets name. Allowed only for inject egress-proxy. Omitting it with egress-proxy is HARNESS-E018.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "ref": {
+            "description": "Vault reference. Required when source is vault-ref.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "scope": {
+            "description": "Declared scope. Static text; interpolation is rejected.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "source": {
+            "description": "env, file, or vault-ref.",
+            "enum": [
+              "env",
+              "file",
+              "vault-ref"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "hooks": {
+      "additionalProperties": false,
+      "description": "Argv hooks around tool calls.",
+      "properties": {
+        "post_tool_call": {
+          "default": [],
+          "description": "Argv commands run after a tool call.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "pre_tool_call": {
+          "default": [],
+          "description": "Argv commands run before a tool call.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "identity": {
+      "additionalProperties": false,
+      "description": "Agent principal and optional delegator.",
+      "properties": {
+        "agent": {
+          "description": "Agent principal.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "on_behalf_of": {
+          "description": "Delegating principal.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
+    },
+    "kind": {
+      "const": "AgentEnvironment",
+      "description": "Document kind. Must be AgentEnvironment.",
+      "type": "string"
+    },
+    "limits": {
+      "additionalProperties": false,
+      "description": "Cost, time, and tool-call limits. Missing required limits are HARNESS-E008, not a schema error.",
+      "properties": {
+        "cost": {
+          "additionalProperties": false,
+          "description": "USD limits.",
+          "properties": {
+            "per_day_usd": {
+              "description": "Per-day USD ceiling.",
+              "type": "number"
+            },
+            "per_task_usd": {
+              "description": "Per-task USD ceiling.",
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "time": {
+          "additionalProperties": false,
+          "description": "Time limits.",
+          "properties": {
+            "per_task": {
+              "description": "Per-task duration.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "tool_calls": {
+          "additionalProperties": false,
+          "description": "Tool-call limits.",
+          "properties": {
+            "per_task": {
+              "default": 200,
+              "description": "Maximum tool calls per task.",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "metadata": {
+      "additionalProperties": false,
+      "description": "Name and description of the environment.",
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "Human description. ${env:NAME} interpolation is allowed.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Identifier: lowercase letters, digits, and hyphens.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "model": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "required": [
+              "credential"
+            ]
+          },
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "local"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
+          "else": {
+            "properties": {
+              "endpoint": false
+            }
+          },
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "custom"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        }
+      ],
+      "description": "Model provider and the credential that reaches it.",
+      "properties": {
+        "credential": {
+          "description": "Name of a credentials[] entry. Required unless provider is local.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "endpoint": {
+          "description": "Custom provider URL. Allowed only when provider is custom.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "Model name.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "provider": {
+          "description": "openai, anthropic, local, or custom.",
+          "enum": [
+            "openai",
+            "anthropic",
+            "local",
+            "custom"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "name"
+      ],
+      "type": "object"
+    },
+    "observability": {
+      "additionalProperties": false,
+      "description": "Trace, audit, and cost reporting destinations.",
+      "properties": {
+        "audit": {
+          "additionalProperties": false,
+          "description": "Audit sink.",
+          "properties": {
+            "include": {
+              "default": [],
+              "description": "Event kinds to record.",
+              "items": {
+                "enum": [
+                  "approvals",
+                  "tool-calls",
+                  "egress-denied"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "sink": {
+              "description": "Audit sink path.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "sink"
+          ],
+          "type": "object"
+        },
+        "cost": {
+          "additionalProperties": false,
+          "description": "Cost report granularity.",
+          "properties": {
+            "report": {
+              "description": "per-task.",
+              "enum": [
+                "per-task"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "report"
+          ],
+          "type": "object"
+        },
+        "enforcement": {
+          "additionalProperties": false,
+          "description": "Runtime that enforces policy.json.",
+          "properties": {
+            "runtime": {
+              "description": "Runtime name.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "runtime"
+          ],
+          "type": "object"
+        },
+        "traces": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "format": {
+                    "const": "otel"
+                  }
+                },
+                "required": [
+                  "format"
+                ]
+              },
+              "then": {
+                "required": [
+                  "endpoint"
+                ]
+              }
+            }
+          ],
+          "description": "Trace format and destination.",
+          "properties": {
+            "endpoint": {
+              "description": "OTLP endpoint. Required when format is otel.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "format": {
+              "description": "otel, jsonl, or none.",
+              "enum": [
+                "otel",
+                "jsonl",
+                "none"
+              ],
+              "type": "string"
+            },
+            "host": {
+              "description": "Trace host.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "retention": {
+              "description": "Retention duration.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "format"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "traces"
+      ],
+      "type": "object"
+    },
+    "proxy_presets": {
+      "default": [],
+      "description": "Custom reverse-proxy presets. Built-in presets are not listed here.",
+      "items": {
+        "additionalProperties": false,
+        "description": "Custom credential-injecting reverse proxy.",
+        "properties": {
+          "base_url_env": {
+            "description": "Environment variable that receives the local base URL.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "format": {
+            "description": "Header value template containing {value} once.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "header": {
+            "description": "Header the proxy overwrites.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "description": "Preset name. Built-in names cannot be redefined.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "path_prefix": {
+            "description": "Path prefix starting with / and not ending with /.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "placeholder_env": {
+            "description": "Environment variable that receives the placeholder.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "port": {
+            "description": "Upstream port.",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "upstream": {
+            "description": "Fixed upstream host. Wildcards are rejected.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "header",
+          "format",
+          "upstream",
+          "port",
+          "path_prefix",
+          "base_url_env",
+          "placeholder_env"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "runtime": {
+      "additionalProperties": false,
+      "description": "Backend, image, resources, filesystem, and network.",
+      "properties": {
+        "backend": {
+          "description": "Apply backend. This version accepts docker only.",
+          "enum": [
+            "docker"
+          ],
+          "type": "string"
+        },
+        "filesystem": {
+          "additionalProperties": false,
+          "description": "Workspace, extra mounts, and tmp size.",
+          "properties": {
+            "mounts": {
+              "default": [],
+              "description": "Extra mounts. Default mode is read-only.",
+              "items": {
+                "additionalProperties": false,
+                "description": "Extra mount.",
+                "properties": {
+                  "mode": {
+                    "default": "read-only",
+                    "description": "read-only or read-write.",
+                    "enum": [
+                      "read-only",
+                      "read-write"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "Path relative to the manifest.",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "tmp_size": {
+              "default": "512Mi",
+              "description": "tmpfs size.",
+              "type": "string"
+            },
+            "workspace": {
+              "additionalProperties": false,
+              "description": "Agent work area.",
+              "properties": {
+                "mode": {
+                  "default": "read-write",
+                  "description": "none, read-only, or read-write.",
+                  "enum": [
+                    "none",
+                    "read-only",
+                    "read-write"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "default": "./workspace",
+                  "description": "Path relative to the manifest.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "image": {
+          "description": "Container image with a tag or digest.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "network": {
+          "additionalProperties": false,
+          "description": "Egress allow-list and DNS settings.",
+          "properties": {
+            "dns": {
+              "default": "restricted",
+              "description": "restricted resolves only declared hosts; open warns.",
+              "enum": [
+                "restricted",
+                "open"
+              ],
+              "type": "string"
+            },
+            "dns_filter": {
+              "additionalProperties": false,
+              "description": "Pinned Unbound filter. Omitted values use the safe defaults.",
+              "properties": {
+                "enabled": {
+                  "default": true,
+                  "description": "When false, generated clusters skip Unbound.",
+                  "type": "boolean"
+                },
+                "proxy_address": {
+                  "default": "172.31.210.10",
+                  "description": "egress-proxy address inside the subnet. The only Unbound client.",
+                  "type": "string"
+                },
+                "subnet": {
+                  "default": "172.31.210.0/24",
+                  "description": "RFC1918 IPv4 CIDR for Unbound and the proxy.",
+                  "type": "string"
+                },
+                "unbound": {
+                  "default": "1.26.3-0+deb13u1",
+                  "description": "Pinned Debian package version. latest is rejected.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "unbound_address": {
+                  "default": "172.31.210.53",
+                  "description": "Unbound address inside the subnet.",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "egress": {
+              "default": [],
+              "description": "Allowed destinations. Each host needs a purpose.",
+              "items": {
+                "additionalProperties": false,
+                "description": "One allowed destination.",
+                "properties": {
+                  "host": {
+                    "description": "Hostname. A leading *. wildcard is allowed.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "port": {
+                    "default": 443,
+                    "description": "TCP port. Defaults to 443.",
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "purpose": {
+                    "description": "model-api or tool:<tool-name>.",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "host",
+                  "purpose"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "resources": {
+          "additionalProperties": false,
+          "description": "CPU, memory, and timeout.",
+          "properties": {
+            "cpu": {
+              "default": "1",
+              "description": "CPU quota as a quoted decimal string, for example \"1\" or \"0.5\".",
+              "type": "string"
+            },
+            "memory": {
+              "default": "2Gi",
+              "description": "Memory size with a Ki/Mi/Gi/Ti suffix.",
+              "type": "string"
+            },
+            "timeout": {
+              "description": "Per-task wall clock, for example 30m.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "timeout"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "backend",
+        "image",
+        "resources"
+      ],
+      "type": "object"
+    },
+    "tools": {
+      "default": [],
+      "description": "Tools the agent may call. Empty means no tools.",
+      "items": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "else": {
+              "properties": {
+                "url": false
+              },
+              "required": [
+                "command"
+              ]
+            },
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "http"
+                }
+              },
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "properties": {
+                "command": false
+              },
+              "required": [
+                "url"
+              ]
+            }
+          }
+        ],
+        "description": "A tool the agent may call.",
+        "properties": {
+          "approval": {
+            "default": "none",
+            "description": "required or none.",
+            "enum": [
+              "required",
+              "none"
+            ],
+            "type": "string"
+          },
+          "command": {
+            "description": "Argv array, or a shell string. A shell string is HARNESS-E011 after schema.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            ]
+          },
+          "credentials": {
+            "default": [],
+            "description": "Credential names handed to the tool.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "description": "Human description.",
+            "type": "string"
+          },
+          "digest": {
+            "description": "sha256: plus 64 hex digits.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "input_trust": {
+            "default": "untrusted",
+            "description": "Whether tool output is trusted.",
+            "enum": [
+              "trusted",
+              "untrusted"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "Unique tool name.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "permissions": {
+            "additionalProperties": false,
+            "description": "Filesystem, network, and irreversible flags.",
+            "properties": {
+              "filesystem": {
+                "default": "none",
+                "description": "none, read-only, or read-write.",
+                "enum": [
+                  "none",
+                  "read-only",
+                  "read-write"
+                ],
+                "type": "string"
+              },
+              "irreversible": {
+                "default": false,
+                "description": "True when the tool can send, pay, or delete.",
+                "type": "boolean"
+              },
+              "network": {
+                "default": "none",
+                "description": "none or egress-declared.",
+                "enum": [
+                  "none",
+                  "egress-declared"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "requires_scope": {
+            "default": [],
+            "description": "Scopes the tool needs.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "description": "mcp, local, or http.",
+            "enum": [
+              "mcp",
+              "local",
+              "http"
+            ],
+            "type": "string"
+          },
+          "url": {
+            "description": "HTTP tool URL. Allowed only when source is http.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "description": "Pinned tool release.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "verification": {
+      "additionalProperties": false,
+      "description": "Policy tests, injection tests, and the eval hook.",
+      "properties": {
+        "eval": {
+          "additionalProperties": false,
+          "description": "Eval command hook.",
+          "properties": {
+            "command": {
+              "description": "Argv array.",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "required_on_permission_increase": {
+              "default": true,
+              "description": "Whether a permission increase requires eval.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        "injection_tests": {
+          "description": "Directory of injection tests.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "policy_tests": {
+          "description": "Directory of policy tests.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "waivers": {
+      "default": [],
+      "description": "Time-bounded exceptions to named rules.",
+      "items": {
+        "additionalProperties": false,
+        "description": "A time-bounded exception.",
+        "properties": {
+          "approved_by": {
+            "description": "Who approved the exception.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "expires": {
+            "description": "Expiry date YYYY-MM-DD.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "path": {
+            "description": "Field path the waiver applies to.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the exception is needed.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "rule": {
+            "description": "Known rule ID such as HARNESS-E005.",
+            "enum": [
+              "HARNESS-E001",
+              "HARNESS-E002",
+              "HARNESS-E003",
+              "HARNESS-E004",
+              "HARNESS-E005",
+              "HARNESS-E006",
+              "HARNESS-E007",
+              "HARNESS-E008",
+              "HARNESS-E009",
+              "HARNESS-E010",
+              "HARNESS-E011",
+              "HARNESS-E012",
+              "HARNESS-E013",
+              "HARNESS-E014",
+              "HARNESS-E015",
+              "HARNESS-E016",
+              "HARNESS-E017",
+              "HARNESS-E018",
+              "HARNESS-E019",
+              "HARNESS-W001",
+              "HARNESS-W002",
+              "HARNESS-W003",
+              "HARNESS-W004",
+              "HARNESS-W005",
+              "HARNESS-W006",
+              "HARNESS-W007",
+              "HARNESS-W008",
+              "HARNESS-W009",
+              "HARNESS-W010",
+              "HARNESS-W011",
+              "HARNESS-W012",
+              "HARNESS-W013",
+              "HARNESS-W014",
+              "HARNESS-W015",
+              "HARNESS-W016",
+              "HARNESS-W017",
+              "HARNESS-W018",
+              "HARNESS-W019",
+              "HARNESS-W020",
+              "HARNESS-W021",
+              "HARNESS-W022",
+              "HARNESS-W023"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "path",
+          "reason",
+          "expires",
+          "approved_by"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "model",
+    "runtime"
+  ],
+  "title": "kekkai harness.yaml",
+  "type": "object"
+}
