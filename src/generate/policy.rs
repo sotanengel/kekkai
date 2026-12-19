@@ -100,6 +100,24 @@ struct ApprovalRecordPolicy {
     required_fields: &'static [&'static str],
     arguments: &'static str,
     runtime: &'static str,
+    deadline: DeadlinePolicy,
+    restore: RestorePolicy,
+}
+
+#[derive(Serialize)]
+struct DeadlinePolicy {
+    origin: &'static str,
+    applies_to: &'static [&'static str],
+    boundary: &'static str,
+    expired_unstarted: &'static str,
+    in_flight_completion: &'static str,
+}
+
+#[derive(Serialize)]
+struct RestorePolicy {
+    identical: &'static str,
+    conflict: &'static str,
+    not_detected: &'static str,
 }
 
 #[derive(Serialize)]
@@ -128,6 +146,18 @@ fn approval_record_policy() -> ApprovalRecordPolicy {
         ],
         arguments: "hash",
         runtime: "kekkai approval_record state machine; an approval is not executable until this machine grants it, and it can be used once",
+        deadline: DeadlinePolicy {
+            origin: "absolute instant supplied to request",
+            applies_to: &["decision", "execution_start"],
+            boundary: "an instant at or after the deadline is outside the window",
+            expired_unstarted: "expired_unstarted",
+            in_flight_completion: "accepted",
+        },
+        restore: RestorePolicy {
+            identical: "copies equal in every field collapse to one record",
+            conflict: "any other disagreement fails the whole restore and names the id and fields",
+            not_detected: "deletion or a single consistent replacement is not detected",
+        },
     }
 }
 
