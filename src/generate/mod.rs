@@ -668,6 +668,48 @@ limits:
             serde_json::json!(["tool", "destination", "args"])
         );
         assert_eq!(doc["approval_record"]["arguments"], "hash");
+        assert_eq!(
+            doc["approval_record"]["required_fields"]
+                .as_array()
+                .map(Vec::len),
+            Some(8)
+        );
+        assert_eq!(
+            doc["approval_record"]["deadline"]["origin"],
+            "absolute instant supplied to request"
+        );
+        assert_eq!(
+            doc["approval_record"]["deadline"]["applies_to"],
+            serde_json::json!(["decision", "execution_start"])
+        );
+        assert_eq!(
+            doc["approval_record"]["deadline"]["boundary"],
+            "an instant at or after the deadline is outside the window"
+        );
+        assert_eq!(
+            doc["approval_record"]["deadline"]["expired_unstarted"],
+            "expired_unstarted"
+        );
+        assert_eq!(
+            doc["approval_record"]["deadline"]["in_flight_completion"],
+            "accepted"
+        );
+        assert_eq!(
+            doc["approval_record"]["restore"]["identical"],
+            "copies equal in every field collapse to one record"
+        );
+        assert_eq!(
+            doc["approval_record"]["restore"]["conflict"],
+            "any other disagreement fails the whole restore and names the id and fields"
+        );
+        assert_eq!(
+            doc["approval_record"]["restore"]["not_detected"],
+            "deletion or a single consistent replacement is not detected"
+        );
+        let design = include_str!("../../docs/agent-harness-cli-design.md");
+        assert!(design.contains("期限切れ未実行"));
+        assert!(design.contains("復元全体を失敗"));
+        assert!(design.contains("差し替えは検出できない"));
         let expected = crate::approval_record::sha256_hex(
             crate::approval_record::canonical_json(&serde_json::json!(["--check", "send"]))
                 .as_bytes(),

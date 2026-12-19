@@ -129,6 +129,9 @@ pub enum Execution {
     Completed,
     /// The execution failed. The approval stays visible and is not reusable.
     Failed,
+    /// `begin` was refused because the deadline had been reached.
+    /// The approval stays visible and cannot be started.
+    ExpiredUnstarted,
 }
 
 /// Why a transition was refused.
@@ -146,6 +149,8 @@ pub enum Deny {
     AlreadyConsumed,
     /// Complete or fail was asked before begin.
     NotStarted,
+    /// `begin` was at or after the deadline. The record stays unstarted.
+    ExecutionDeadline,
 }
 
 /// One approval and, when present, the execution it was spent on.
@@ -177,6 +182,43 @@ impl Record {
     }
 }
 
+/// Why `restore` refused a set of records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreError {
+    /// Every id whose records do not agree. The machine is not returned.
+    pub conflicts: Vec<IdConflict>,
+}
+
+/// One approval id whose saved records disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdConflict {
+    /// The approval id.
+    pub id: String,
+    /// Record fields that are not the same across the copies.
+    pub fields: Vec<&'static str>,
+}
+
+impl std::fmt::Display for RestoreError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut first = true;
+        for conflict in &self.conflicts {
+            if !first {
+                formatter.write_str("; ")?;
+            }
+            first = false;
+            write!(
+                formatter,
+                "approval {} conflicts on {}",
+                conflict.id,
+                conflict.fields.join(", ")
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for RestoreError {}
+
 /// In-memory records. Callers supply time. Nothing here reads the clock.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Machine {
@@ -194,13 +236,42 @@ impl Machine {
 
     /// Restores records as they were saved. A rejected record stays rejected.
     /// An unused approval is not re-granted a second execution.
-    #[must_use]
-    pub fn restore(records: Vec<Record>) -> Self {
-        let mut machine = Self::new();
+    ///
+    /// Copies of one id that are equal in every field collapse to one record.
+    /// Any other disagreement refuses the whole restore. Order does not matter.
+    /// Deleting a record, or replacing one with a single consistent forgery,
+    /// is not detected.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RestoreError`] naming every conflicting id and the fields
+    /// that differ. No machine is produced in that case.
+    pub fn restore(records: Vec<Record>) -> Result<Self, RestoreError> {
+        let mut grouped: BTreeMap<String, Vec<Record>> = BTreeMap::new();
         for record in records {
-            machine.records.insert(record.id.clone(), record);
+            grouped.entry(record.id.clone()).or_default().push(record);
         }
-        machine
+        let mut conflicts = Vec::new();
+        let mut kept = BTreeMap::new();
+        for (id, mut group) in grouped {
+            let Some(first) = group.pop() else {
+                continue;
+            };
+            if group.iter().all(|record| record == &first) {
+                kept.insert(id, first);
+            } else {
+                group.push(first);
+                conflicts.push(IdConflict {
+                    id,
+                    fields: Self::divergent_fields(&group),
+                });
+            }
+        }
+        if conflicts.is_empty() {
+            Ok(Self { records: kept })
+        } else {
+            Err(RestoreError { conflicts })
+        }
     }
 
     /// Records in id order.
@@ -292,16 +363,28 @@ impl Machine {
 
     /// Consumes an approval for one execution of the same effect.
     ///
+    /// `now_ms` uses the same absolute instant as `deadline_ms` from
+    /// [`Self::request`]. One deadline bounds both the decision and the
+    /// start. A begin at or after that instant does not start, and the
+    /// approval remains visible as [`Execution::ExpiredUnstarted`].
+    /// Completing an execution that already started does not consult the
+    /// deadline.
+    ///
     /// # Errors
     ///
-    /// Refuses unknown ids, non-approvals, hash mismatches, and a second begin.
+    /// Refuses unknown ids, non-approvals, hash mismatches, a second begin,
+    /// and a begin at or after the deadline.
     pub fn begin(
         &mut self,
         id: &str,
         execution_id: impl Into<String>,
         effect: &Effect,
+        now_ms: i64,
     ) -> Result<(), Deny> {
         let record = self.records.get_mut(id).ok_or(Deny::UnknownApproval)?;
+        if record.execution == Execution::ExpiredUnstarted {
+            return Err(Deny::ExecutionDeadline);
+        }
         if effect_hash(effect) != record.effect_hash {
             return Err(Deny::EffectMismatch);
         }
@@ -310,6 +393,10 @@ impl Machine {
         }
         if record.execution != Execution::None {
             return Err(Deny::AlreadyConsumed);
+        }
+        if now_ms >= record.deadline_ms {
+            record.execution = Execution::ExpiredUnstarted;
+            return Err(Deny::ExecutionDeadline);
         }
         record.execution_id = Some(execution_id.into());
         record.execution = Execution::Started;
@@ -332,6 +419,48 @@ impl Machine {
     /// Returns [`Deny::NotStarted`] unless `begin` succeeded and the id matches.
     pub fn fail(&mut self, id: &str, execution_id: &str) -> Result<(), Deny> {
         self.finish(id, execution_id, Execution::Failed)
+    }
+
+    fn divergent_fields(group: &[Record]) -> Vec<&'static str> {
+        let first = &group[0];
+        let mut fields = Vec::new();
+        if group.iter().any(|record| record.decision != first.decision) {
+            fields.push("decision");
+        }
+        if group
+            .iter()
+            .any(|record| record.effect_hash != first.effect_hash)
+        {
+            fields.push("effect_hash");
+        }
+        if group.iter().any(|record| record.approver != first.approver) {
+            fields.push("approver");
+        }
+        if group
+            .iter()
+            .any(|record| record.decided_at_ms != first.decided_at_ms)
+        {
+            fields.push("decided_at_ms");
+        }
+        if group
+            .iter()
+            .any(|record| record.deadline_ms != first.deadline_ms)
+        {
+            fields.push("deadline_ms");
+        }
+        if group
+            .iter()
+            .any(|record| record.execution != first.execution)
+        {
+            fields.push("execution");
+        }
+        if group
+            .iter()
+            .any(|record| record.execution_id != first.execution_id)
+        {
+            fields.push("execution_id");
+        }
+        fields
     }
 
     fn finish(&mut self, id: &str, execution_id: &str, execution: Execution) -> Result<(), Deny> {
@@ -383,7 +512,10 @@ pub fn mismatches(records: &[Record], executions: &[ExecutionReport]) -> Mismatc
     let mut approvals_without_execution = Vec::new();
     for record in records {
         let needs_execution = matches!(record.decision, Decision::Approve)
-            && !matches!(record.execution, Execution::None);
+            && matches!(
+                record.execution,
+                Execution::Started | Execution::Completed | Execution::Failed
+            );
         if !needs_execution {
             continue;
         }
@@ -405,8 +537,8 @@ pub fn mismatches(records: &[Record], executions: &[ExecutionReport]) -> Mismatc
 #[cfg(test)]
 mod tests {
     use super::{
-        Decision, Deny, Effect, Execution, ExecutionReport, Machine, canonical_json, effect_hash,
-        mismatches,
+        Decision, Deny, Effect, Execution, ExecutionReport, Machine, Record, canonical_json,
+        effect_hash, mismatches,
     };
     use serde_json::json;
 
@@ -443,22 +575,22 @@ mod tests {
         machine.request("a", &sample(), 1_000).unwrap();
         machine.decide("a", Decision::Reject, "sam", 10).unwrap();
         assert_eq!(
-            machine.begin("a", "run-1", &sample()),
+            machine.begin("a", "run-1", &sample(), 10),
             Err(Deny::NotApproved)
         );
         machine.close_if_due("a", 5_000).unwrap();
         assert_eq!(
-            machine.begin("a", "run-2", &sample()),
+            machine.begin("a", "run-2", &sample(), 10),
             Err(Deny::NotApproved)
         );
-        let restored = Machine::restore(machine.records());
+        let restored = Machine::restore(machine.records()).expect("one record per id");
         assert_eq!(
             restored.get("a").map(|record| record.decision),
             Some(Decision::Reject)
         );
         let mut restored = restored;
         assert_eq!(
-            restored.begin("a", "run-3", &sample()),
+            restored.begin("a", "run-3", &sample(), 10),
             Err(Deny::NotApproved)
         );
     }
@@ -468,7 +600,7 @@ mod tests {
         let mut machine = Machine::new();
         machine.request("pending", &sample(), 1_000).unwrap();
         assert_eq!(
-            machine.begin("pending", "run", &sample()),
+            machine.begin("pending", "run", &sample(), 10),
             Err(Deny::NotApproved)
         );
         machine.request("late", &sample(), 100).unwrap();
@@ -478,7 +610,7 @@ mod tests {
             Some(Decision::Expired)
         );
         assert_eq!(
-            machine.begin("late", "run", &sample()),
+            machine.begin("late", "run", &sample(), 10),
             Err(Deny::NotApproved)
         );
         machine.request("tie", &sample(), 50).unwrap();
@@ -502,15 +634,15 @@ mod tests {
         let mut machine = Machine::new();
         machine.request("a", &sample(), 1_000).unwrap();
         machine.decide("a", Decision::Approve, "sam", 10).unwrap();
-        machine.begin("a", "run-1", &sample()).unwrap();
+        machine.begin("a", "run-1", &sample(), 10).unwrap();
         machine.complete("a", "run-1").unwrap();
         assert_eq!(
-            machine.begin("a", "run-2", &sample()),
+            machine.begin("a", "run-2", &sample(), 10),
             Err(Deny::AlreadyConsumed)
         );
-        let mut restored = Machine::restore(machine.records());
+        let mut restored = Machine::restore(machine.records()).expect("one record per id");
         assert_eq!(
-            restored.begin("a", "run-3", &sample()),
+            restored.begin("a", "run-3", &sample(), 10),
             Err(Deny::AlreadyConsumed)
         );
     }
@@ -526,7 +658,7 @@ mod tests {
             json!({"channel": "#other", "text": "hi"}),
         );
         assert_eq!(
-            machine.begin("a", "run", &changed_arg),
+            machine.begin("a", "run", &changed_arg, 10),
             Err(Deny::EffectMismatch)
         );
         let changed_dest = effect(
@@ -535,7 +667,7 @@ mod tests {
             json!({"channel": "#g", "text": "hi"}),
         );
         assert_eq!(
-            machine.begin("a", "run", &changed_dest),
+            machine.begin("a", "run", &changed_dest, 10),
             Err(Deny::EffectMismatch)
         );
         assert_eq!(
@@ -553,9 +685,9 @@ mod tests {
             .decide("keep", Decision::Approve, "sam", 10)
             .unwrap();
         machine.decide("drop", Decision::Reject, "sam", 11).unwrap();
-        machine.begin("keep", "run-keep", &sample()).unwrap();
+        machine.begin("keep", "run-keep", &sample(), 10).unwrap();
         assert_eq!(
-            machine.begin("drop", "run-drop", &sample()),
+            machine.begin("drop", "run-drop", &sample(), 10),
             Err(Deny::NotApproved)
         );
         assert_eq!(
@@ -571,7 +703,7 @@ mod tests {
         machine
             .decide("early", Decision::Approve, "sam", 99)
             .unwrap();
-        assert_eq!(machine.begin("early", "run", &sample()), Ok(()));
+        assert_eq!(machine.begin("early", "run", &sample(), 99), Ok(()));
         machine.request("tie", &sample(), 100).unwrap();
         machine
             .decide("tie", Decision::Approve, "sam", 100)
@@ -581,7 +713,7 @@ mod tests {
             Some(Decision::Reject)
         );
         assert_eq!(
-            machine.begin("tie", "run", &sample()),
+            machine.begin("tie", "run", &sample(), 10),
             Err(Deny::NotApproved)
         );
     }
@@ -593,12 +725,14 @@ mod tests {
         machine
             .decide("failed", Decision::Approve, "sam", 10)
             .unwrap();
-        machine.begin("failed", "run-failed", &sample()).unwrap();
+        machine
+            .begin("failed", "run-failed", &sample(), 10)
+            .unwrap();
         machine.fail("failed", "run-failed").unwrap();
         let record = machine.get("failed").unwrap();
         assert!(record.is_approved_incomplete());
         assert_eq!(
-            machine.begin("failed", "run-again", &sample()),
+            machine.begin("failed", "run-again", &sample(), 10),
             Err(Deny::AlreadyConsumed)
         );
         machine
@@ -608,7 +742,7 @@ mod tests {
             .decide("orphan-approval", Decision::Approve, "sam", 10)
             .unwrap();
         machine
-            .begin("orphan-approval", "run-missing", &sample())
+            .begin("orphan-approval", "run-missing", &sample(), 10)
             .unwrap();
         let found = mismatches(
             &machine.records(),
@@ -633,5 +767,115 @@ mod tests {
             found.approvals_without_execution,
             vec!["orphan-approval".to_owned()]
         );
+    }
+
+    #[test]
+    fn approved_begin_after_deadline_is_refused_and_stays_visible() {
+        let mut machine = Machine::new();
+        machine.request("a", &sample(), 1_000).unwrap();
+        machine.decide("a", Decision::Approve, "sam", 10).unwrap();
+        assert_eq!(
+            machine.begin("a", "run-late", &sample(), 1_000),
+            Err(Deny::ExecutionDeadline)
+        );
+        let record = machine.get("a").unwrap();
+        assert_eq!(record.decision, Decision::Approve);
+        assert_eq!(record.execution, Execution::ExpiredUnstarted);
+        assert!(record.execution_id.is_none());
+        assert_eq!(
+            machine.begin("a", "run-again", &sample(), 1_050),
+            Err(Deny::ExecutionDeadline)
+        );
+        assert_eq!(
+            machine.request("a", &sample(), 9_000),
+            Err(Deny::AlreadyDecided)
+        );
+    }
+
+    #[test]
+    fn approved_begin_before_deadline_executes_once() {
+        let mut machine = Machine::new();
+        machine.request("a", &sample(), 1_000).unwrap();
+        machine.decide("a", Decision::Approve, "sam", 10).unwrap();
+        assert_eq!(machine.begin("a", "run-1", &sample(), 999), Ok(()));
+        assert_eq!(
+            machine.begin("a", "run-2", &sample(), 999),
+            Err(Deny::AlreadyConsumed)
+        );
+        assert_eq!(
+            machine.get("a").map(|record| record.execution),
+            Some(Execution::Started)
+        );
+    }
+
+    #[test]
+    fn completion_after_deadline_is_accepted_when_begin_was_in_time() {
+        let mut machine = Machine::new();
+        machine.request("a", &sample(), 1_000).unwrap();
+        machine.decide("a", Decision::Approve, "sam", 10).unwrap();
+        machine.begin("a", "run-1", &sample(), 999).unwrap();
+        assert_eq!(machine.complete("a", "run-1"), Ok(()));
+        let record = machine.get("a").unwrap();
+        assert_eq!(record.execution, Execution::Completed);
+        assert_eq!(record.execution_id.as_deref(), Some("run-1"));
+        assert_eq!(record.decision, Decision::Approve);
+    }
+
+    fn decided(id: &str, decision: Decision, approver: &str) -> Record {
+        let mut machine = Machine::new();
+        machine.request(id, &sample(), 1_000).unwrap();
+        machine.decide(id, decision, approver, 10).unwrap();
+        machine.get(id).unwrap().clone()
+    }
+
+    #[test]
+    fn restore_rejects_approve_and_reject_for_the_same_id_in_either_order() {
+        let approved = decided("a", Decision::Approve, "sam");
+        let rejected = decided("a", Decision::Reject, "sam");
+        assert!(Machine::restore(vec![rejected.clone(), approved.clone()]).is_err());
+        assert!(Machine::restore(vec![approved, rejected]).is_err());
+    }
+
+    #[test]
+    fn restore_rejects_different_effect_hashes_for_the_same_id() {
+        let approved = decided("a", Decision::Approve, "sam");
+        let mut other = approved.clone();
+        other.effect_hash = "other-effect".to_owned();
+        let err = Machine::restore(vec![approved, other]).unwrap_err();
+        assert_eq!(err.conflicts.len(), 1);
+        assert_eq!(err.conflicts[0].id, "a");
+        assert!(err.conflicts[0].fields.contains(&"effect_hash"));
+    }
+
+    #[test]
+    fn restore_collapses_identical_duplicates_to_one_execution() {
+        let approved = decided("a", Decision::Approve, "sam");
+        let mut machine = Machine::restore(vec![approved.clone(), approved]).unwrap();
+        assert_eq!(machine.begin("a", "run-1", &sample(), 10), Ok(()));
+        assert_eq!(
+            machine.begin("a", "run-2", &sample(), 10),
+            Err(Deny::AlreadyConsumed)
+        );
+    }
+
+    #[test]
+    fn restore_error_names_every_conflicting_id() {
+        let approve_a = decided("a", Decision::Approve, "sam");
+        let reject_a = decided("a", Decision::Reject, "sam");
+        let approve_b = decided("b", Decision::Approve, "sam");
+        let mut other_approver = approve_b.clone();
+        other_approver.approver = Some("other".to_owned());
+        let err =
+            Machine::restore(vec![approve_a, reject_a, approve_b, other_approver]).unwrap_err();
+        assert_eq!(err.conflicts.len(), 2);
+        assert_eq!(err.conflicts[0].id, "a");
+        assert!(err.conflicts[0].fields.contains(&"decision"));
+        assert_eq!(err.conflicts[1].id, "b");
+        assert!(err.conflicts[1].fields.contains(&"approver"));
+        let text = err.to_string();
+        assert!(text.contains("approval a conflicts"), "{text}");
+        assert!(text.contains("approval b conflicts"), "{text}");
+        assert!(text.contains("decision"), "{text}");
+        assert!(text.contains("approver"), "{text}");
     }
 }
