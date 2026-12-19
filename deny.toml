@@ -22,7 +22,7 @@ confidence-threshold = 0.93
 exceptions = []
 
 [licenses.private]
-# kekkai itself is `publish = false` and has no license field yet.
+# kekkai itself is `publish = false`. The crate license is Apache-2.0.
 ignore = true
 
 [bans]

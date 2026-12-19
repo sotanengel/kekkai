@@ -62,6 +62,23 @@ generated from, the enforcement follows from it:
   starts before its deadline. Completion after that deadline is
   accepted when the start was in time.
 
+## Install
+
+kekkai is distributed with Homebrew on macOS and Linux.
+
+```sh
+brew tap sotanengel/kekkai
+brew trust --formula sotanengel/kekkai/kekkai
+brew install kekkai
+```
+
+The formula builds from source, so the first install needs a Rust
+toolchain (Homebrew provides it) and takes a few minutes. Upgrade
+with `brew upgrade kekkai`.
+
+Unofficial taps require an explicit trust step on current Homebrew.
+`brew install sotanengel/kekkai/kekkai` trusts only that formula.
+
 ## Quick start
 
 ```sh
