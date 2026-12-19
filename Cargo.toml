@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 description = "Generate and inspect a default-deny sandbox for AI agents from a declarative manifest."
 repository = "https://github.com/sotanengel/kekkai"
+license = "Apache-2.0"
 publish = false
 
 [dependencies]
