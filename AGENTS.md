@@ -5,10 +5,11 @@ harnessed AI-agent environment from desired-state declarations
 (harness.yaml / boundary.yaml). Misconfigured permissions must fail at
 plan time.
 
-Baseline at commit `e374209`: 352 tests passing, plus 12 `docker_runtime`
-tests that are ignored without Docker and passed against a local daemon.
-That count is the baseline at that commit, not a live total. Do not
-reduce the number of tests. Add tests as behavior grows.
+Test counts only go up. Do not reduce the number of tests, and do
+not weaken or delete existing tests to make a change pass; if a test
+itself is wrong, say so and why. Report the current counts from the
+verification commands below instead of trusting a number written
+here. Add tests as behavior grows.
 
 If a work instruction is given for the session, follow it. If none is
 given, follow only the invariants in this file. Session instructions
@@ -19,8 +20,9 @@ are not a file in the repository.
 The egress proxy is the split design, and it is decided:
 
 - General HTTPS is CONNECT passthrough. The proxy allows a host only
-  when `:authority` is an exact `host:443` match. Anything else is 403,
-  which must stay distinguishable from a connection failure.
+  when `:authority` is an exact declared `host:port` match. Anything
+  else is 403, which must stay distinguishable from a connection
+  failure.
 - APIs that need a credential are redirected to an internal reverse
   proxy. The proxy overwrites the declared header and connects with TLS
   to a fixed upstream. Claude Code uses a raw `x-api-key`. Codex uses
@@ -35,6 +37,14 @@ CONNECT and inject resolution goes through a pinned Unbound.
 IPv6 is unused (`V4_ONLY`). The package version is a fixed default,
 not `latest`, and changes only when the declaration changes. If
 Unbound is down, allowed hosts fail closed.
+
+The agent gets no general resolver: no Compose `dns` setting on the
+agent or egress-proxy services, and Unbound's `access-control`
+allows only the egress-proxy fixed address (`/32`). A query from
+the agent for an arbitrary name must not reach upstream; encoded
+DNS labels are an exfiltration channel even when connections are
+blocked. The subnet and the fixed addresses are declared in the
+manifest and shown in plan diffs.
 
 ## Invariants
 
