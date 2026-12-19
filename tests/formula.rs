@@ -67,9 +67,17 @@ fn formula_test_block_checks_version_and_minimal_plan() {
     let text = formula();
     assert!(text.contains("test do"));
     assert!(text.contains("kekkai --version") || text.contains("kekkai\", \"--version"));
+    let test_block = text
+        .split("test do")
+        .nth(1)
+        .expect("Formula must have a test block");
     assert!(
-        text.contains(env!("CARGO_PKG_VERSION")),
-        "Formula test must expect the crate version"
+        test_block.contains("version.to_s"),
+        "Formula test block must compare kekkai --version with Homebrew's version.to_s"
+    );
+    assert!(
+        !test_block.contains(env!("CARGO_PKG_VERSION")),
+        "Formula test block must not hardcode the crate version"
     );
     assert!(text.contains("kekkai plan") || text.contains("kekkai\", \"plan"));
     assert!(
