@@ -79,7 +79,7 @@ brew install sotanengel/kekkai/kekkai
 
 The formula builds from source, so the first install needs a Rust
 toolchain (Homebrew provides it) and takes a few minutes. Upgrade
-with `brew upgrade kekkai`.
+with `brew upgrade sotanengel/kekkai/kekkai`.
 
 On current Homebrew, `brew install sotanengel/kekkai/kekkai` trusts
 only that formula.
