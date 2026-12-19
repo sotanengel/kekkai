@@ -3,9 +3,42 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
+use std::path::Path;
 
 fn readme() -> String {
     fs::read_to_string("README.md").expect("README.md must exist")
+}
+
+fn docs_markdown() -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let docs = Path::new("docs");
+    assert!(docs.is_dir(), "docs/ must exist");
+    for entry in fs::read_dir(docs).expect("docs/ must be readable") {
+        let path = entry.expect("docs entry must be readable").path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+            let name = path.display().to_string();
+            let text = fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("{name} must be readable: {err}"));
+            files.push((name, text));
+        }
+    }
+    assert!(!files.is_empty(), "docs/ must contain markdown files");
+    files
+}
+
+fn short_brew_formula_commands(text: &str) -> Vec<&'static str> {
+    const SHORT: &[&str] = &[
+        "brew upgrade kekkai",
+        "brew install kekkai",
+        "brew uninstall kekkai",
+        "brew test kekkai",
+        "brew reinstall kekkai",
+    ];
+    SHORT
+        .iter()
+        .copied()
+        .filter(|command| text.contains(command))
+        .collect()
 }
 
 fn formula() -> String {
@@ -37,7 +70,14 @@ fn readme_documents_homebrew_install() {
         text.contains("brew install sotanengel/kekkai/kekkai"),
         "README must install the fully qualified formula name"
     );
-    assert!(text.contains("brew upgrade kekkai"));
+    assert!(
+        text.contains("brew upgrade sotanengel/kekkai/kekkai"),
+        "README must upgrade the fully qualified formula name"
+    );
+    assert!(
+        !text.contains("brew upgrade kekkai"),
+        "README must not keep the short brew upgrade name"
+    );
     assert!(text.contains("macOS"));
     assert!(text.contains("Linux"));
     assert!(
@@ -59,6 +99,24 @@ fn readme_documents_homebrew_install() {
         assert!(
             !preparing,
             "README must drop the preparing notice once Formula sha256 is a real digest"
+        );
+    }
+}
+
+#[test]
+fn readme_and_docs_use_fully_qualified_brew_formula_commands() {
+    let mut targets = vec![("README.md".to_string(), readme())];
+    targets.extend(docs_markdown());
+
+    for (name, text) in &targets {
+        let short = short_brew_formula_commands(text);
+        assert!(
+            short.is_empty(),
+            "{name} must not use short Homebrew formula names: {short:?}"
+        );
+        assert!(
+            !text.contains("brew trust sotanengel/kekkai"),
+            "{name} must not tell users to trust the whole tap"
         );
     }
 }

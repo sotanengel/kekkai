@@ -149,3 +149,30 @@ fn release_docs_require_green_main_ci_and_describe_in_repo_formula_updates() {
         "docs/release.md must not contain a token"
     );
 }
+
+#[test]
+fn release_docs_explain_why_cargo_install_git_is_not_offered() {
+    let text = read("docs/release.md");
+    assert!(
+        text.contains("cargo install --git"),
+        "docs/release.md must name the cargo install --git path that is not offered"
+    );
+    assert!(
+        text.contains("併記しない") || text.contains("案内しない"),
+        "docs/release.md must record that cargo install --git is not offered"
+    );
+    assert!(
+        text.contains("版") && (text.contains("固定") || text.contains("sha256")),
+        "docs/release.md must explain that the offered path pins a version or checksum"
+    );
+    assert!(
+        !text.contains("cargo install --git https://github.com/sotanengel/kekkai"),
+        "docs/release.md must not publish cargo install --git as an install command"
+    );
+
+    let readme = read("README.md");
+    assert!(
+        !readme.contains("cargo install --git"),
+        "README must not offer cargo install --git"
+    );
+}

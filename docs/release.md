@@ -88,3 +88,11 @@ Linux では `shasum -a 256` の代わりに `sha256sum` を使う。`shasum` / 
 - チェックサムを省くこと。
 - 別の tap リポジトリを作ること。
 - Formula 更新用のトークンをこのリポジトリや workflow に書くこと。
+
+## 利用者向けの `cargo install --git`
+
+README にもこの文書にも、利用者向けの `cargo install --git` は併記しない。
+
+配布経路は、このリポジトリの Homebrew Formula 一つに絞る。Formula はタグ付きソース tarball の URL と sha256 で版を固定する。`cargo install --git` は、その時点の `main` を入れるため版が固定されず、公開したチェックサムとも照合できない。Rust 環境が手元にある利用者向けでも、準備中のあいだに「今すぐ入る」経路として案内しない。
+
+Formula が利用者の機械で実行する `cargo install --locked` は、Homebrew のソースビルド手順である。利用者向けの別配布経路ではない。
