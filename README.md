@@ -141,6 +141,16 @@ the default is `egress-proxy`. `inject: egress-proxy` requires a
 `preset`. Unknown fields are errors, not silently ignored, so a typo
 cannot quietly widen what the agent may do.
 
+JSON Schema for the two declaration files lives in
+[`schemas/harness.schema.json`](schemas/harness.schema.json) and
+[`schemas/boundary.schema.json`](schemas/boundary.schema.json).
+`kekkai init` writes a `yaml-language-server` modeline at the top of
+each generated file so editors can complete and flag unknown keys.
+The schema covers structure: keys, types, enums, and conditional
+fields. It does not replace `kekkai validate` or `kekkai plan`.
+Those commands remain the authority, including unique names,
+interpolation, unit formats, and permission rules.
+
 ## How enforcement works
 
 Two proxy paths, chosen per destination:
@@ -407,6 +417,11 @@ pre-commit run --all-files --hook-stage pre-push
 `tests/output.rs` compares whole outputs with the files in `tests/snapshots/`.
 After an intended change to the output, regenerate them with
 `KEKKAI_UPDATE_SNAPSHOTS=1 cargo test --test output` and review the diff.
+
+`tests/schema.rs` regenerates `schemas/*.schema.json` from the declaration
+schema definition. After an intended schema change, run
+`KEKKAI_UPDATE_SCHEMA=1 cargo test --test schema committed_schemas_match_generator`
+and review the diff.
 
 ### Takumi Guard
 

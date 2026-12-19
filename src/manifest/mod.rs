@@ -2,10 +2,12 @@
 
 pub mod decode;
 pub mod error;
+pub(crate) mod fields;
 pub mod hash;
 pub mod interpolation;
 pub mod model;
 pub mod path;
+pub mod schema_def;
 pub mod source_map;
 pub mod values;
 pub mod yaml;
