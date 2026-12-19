@@ -1,0 +1,66 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/sotanengel/kekkai/main/schemas/harness.schema.json
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: nightly-report
+  description: Unattended job. Read-only tool, one metrics host, short timeout.
+
+model:
+  provider: local
+  name: llama-3
+
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    cpu: "0.5"
+    memory: 512Mi
+    timeout: 10m
+  filesystem:
+    workspace:
+      path: ./workspace
+      mode: read-only
+  network:
+    egress:
+      - host: metrics.example.com
+        port: 443
+        purpose: tool:report-fetch
+    dns: restricted
+
+tools:
+  - name: report-fetch
+    source: http
+    url: https://metrics.example.com/v1/daily
+    version: "1.0.0"
+    permissions:
+      filesystem: none
+      network: egress-declared
+      irreversible: false
+    input_trust: trusted
+    credentials: []
+
+credentials: []
+
+approvals:
+  default: required-for-irreversible
+  approvers: ["team:platform"]
+  timeout: 1h
+
+limits:
+  cost:
+    per_task_usd: 0.50
+    per_day_usd: 5.00
+  time:
+    per_task: 10m
+  tool_calls:
+    per_task: 20
+
+observability:
+  traces:
+    format: jsonl
+  audit:
+    sink: .harness/audit
+    include: [tool-calls, egress-denied]
+
+identity:
+  agent: "agent:nightly-report"

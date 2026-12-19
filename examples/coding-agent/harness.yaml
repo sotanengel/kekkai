@@ -1,0 +1,59 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/sotanengel/kekkai/main/schemas/harness.schema.json
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: coding-agent
+  description: Claude Code reaches the model API through the inject proxy.
+
+model:
+  provider: anthropic
+  name: claude-sonnet-4-5
+  credential: anthropic-api-key
+
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  filesystem:
+    workspace:
+      path: ./workspace
+      mode: read-write
+  network:
+    egress:
+      - host: api.anthropic.com
+        port: 443
+        purpose: model-api
+    dns: restricted
+
+tools: []
+
+credentials:
+  - name: anthropic-api-key
+    source: env
+    env: ANTHROPIC_API_KEY
+    scope: model-api
+    lifetime: session
+    inject: egress-proxy
+    preset: claude-code
+
+approvals:
+  default: required-for-irreversible
+  approvers: ["team:platform"]
+  timeout: 24h
+
+limits:
+  cost:
+    per_task_usd: 2.00
+  time:
+    per_task: 30m
+
+observability:
+  traces:
+    format: jsonl
+  audit:
+    sink: .harness/audit
+    include: [approvals, tool-calls, egress-denied]
+
+identity:
+  agent: "agent:coding-agent"

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/sotanengel/kekkai/main/schemas/harness.schema.json
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: minimal-agent
+  description: Smallest declaration that still plans. Nothing is reachable.
+
+model:
+  provider: local
+  name: llama-3
+
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    egress: []
+
+tools: []
+
+credentials: []
+
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m

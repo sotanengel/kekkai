@@ -8,7 +8,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::thread;
+use std::time::Duration;
 
 use kekkai::generate;
 use kekkai::manifest::hash::ManifestHash;
@@ -61,6 +63,50 @@ struct ComposeProject {
     docker_host: String,
 }
 
+/// Docker Hub 5xx / pull timeouts are retried. Assertion failures are not.
+const REGISTRY_ATTEMPTS: u32 = 3;
+
+fn is_transient_registry_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("bad gateway")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("toomanyrequests")
+        || lower.contains("connection reset")
+        || (lower.contains("pull")
+            && (lower.contains("failed")
+                || lower.contains("error")
+                || lower.contains("unexpected status")))
+}
+
+fn output_text(output: &Output) -> String {
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn run_with_registry_retry(command: &mut Command, label: &str) -> Output {
+    let mut attempt = 1;
+    loop {
+        let output = command
+            .output()
+            .unwrap_or_else(|err| panic!("{label}: {err}"));
+        if output.status.success()
+            || attempt == REGISTRY_ATTEMPTS
+            || !is_transient_registry_failure(&output_text(&output))
+        {
+            return output;
+        }
+        thread::sleep(Duration::from_secs(u64::from(attempt) * 2));
+        attempt += 1;
+    }
+}
+
 /// Socket of the current context, captured before the test replaces config.
 fn build_probe_image(docker_host: &str, docker_config: &Path) {
     let dir = std::env::temp_dir().join(format!("kekkai-probe-image-{}", std::process::id()));
@@ -71,13 +117,13 @@ fn build_probe_image(docker_host: &str, docker_config: &Path) {
         "FROM alpine:3.21\nRUN apk add --no-cache bind-tools curl\nCMD [\"sleep\", \"infinity\"]\n",
     )
     .unwrap();
-    let output = Command::new("docker")
+    let mut command = Command::new("docker");
+    command
         .env("DOCKER_HOST", docker_host)
         .env("DOCKER_CONFIG", docker_config)
         .args(["build", "-t", "kekkai-probe:local", "."])
-        .current_dir(&dir)
-        .output()
-        .expect("docker build");
+        .current_dir(&dir);
+    let output = run_with_registry_retry(&mut command, "docker build");
     let _ = fs::remove_dir_all(&dir);
     assert!(
         output.status.success(),
@@ -156,11 +202,9 @@ impl ComposeProject {
             docker_config,
             docker_host,
         };
-        let up = this
-            .compose()
-            .args(["up", "-d", "--build", "--quiet-pull"])
-            .output()
-            .expect("docker compose up");
+        let mut up_command = this.compose();
+        up_command.args(["up", "-d", "--build", "--quiet-pull"]);
+        let up = run_with_registry_retry(&mut up_command, "docker compose up");
         if !up.status.success() {
             let logs = this.compose().args(["logs"]).output();
             panic!(
@@ -407,7 +451,7 @@ impl ProxyRun {
             .env("OPENAI_API_KEY", REAL_SECRET)
             .args(["up", "-d", "--build", "--quiet-pull"])
             .args(services);
-        let up = command.output().expect("docker compose up");
+        let up = run_with_registry_retry(&mut command, "docker compose up");
         if !up.status.success() {
             let logs = self.compose().args(["logs"]).output();
             panic!(
@@ -1773,5 +1817,23 @@ fn codex_strips_caller_api_key_and_injects_bearer() {
     assert!(
         !body.contains(DUMMY_SECRET) && body.contains("ctype=application/json"),
         "ordinary content-type stays and the caller key does not, got {body}"
+    );
+}
+
+#[test]
+fn registry_502_is_a_transient_compose_up_failure() {
+    let stderr = "compose up failed\n Image nginx:1.27-alpine Pulling\nunknown: failed to copy: httpReadSeeker: failed open: unexpected status from GET request to https://registry-1.docker.io/v2/library/nginx/blobs/sha256:197eb75867ef4fcecd4724f17b0972ab0489436860a594a9445f8eaff8155053: 502 Bad Gateway";
+    assert!(
+        is_transient_registry_failure(stderr),
+        "Docker Hub 502 during pull must be retried"
+    );
+}
+
+#[test]
+fn compose_config_error_is_not_retried() {
+    let stderr = "service \"agent\" has neither an image nor a build context specified: invalid compose project";
+    assert!(
+        !is_transient_registry_failure(stderr),
+        "a compose config error must fail on the first attempt"
     );
 }

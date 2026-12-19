@@ -1,0 +1,42 @@
+$ kekkai plan
+exit: 0
+--- stdout ---
+宣言: harness.yaml (sha256:0ea6df528d32...)
+適用版: （未適用） -> v1（予定）
+
+脅威範囲: shared-kernel。敵対的コードの escape は保証しない。
+
+変更:
+  + tool inventory を追加
+  + egress api.example.com:443 を追加（目的: tool:inventory）
+  + credential inventory-api-key を追加
+
+権限の追加:
+  + credential:inventory-api-key:inventory-read
+  + egress:api.example.com:443
+  + fs:./workspace:read-write
+
+boundary検査: 未設定（subset解析なし。HARNESS-W008）
+警告:
+  [HARNESS-W008] boundaryが設定されていません
+    場所: boundary (harness.yaml)
+    理由: boundary.ref がありません。組織・チームの上限に対する subset 解析を行っていません。
+    修正: boundary:
+            ref: ./boundary.yaml
+          を追加し、組織の上限ファイルを用意してください。
+
+  [HARNESS-W011] 承認が必要ですがapproversが設定されていません
+    場所: approvals.approvers (harness.yaml)
+    理由: 承認が必要ですが approvals.approvers が空です。承認を処理する人がいません。
+    修正: approvals.approvers に承認者を追加してください（例: ["team:platform"]）。
+
+  [HARNESS-W022] 承認の記録先が宣言されていません
+    場所: observability.audit.include (harness.yaml:66:5)
+    理由: 承認が有効ですが、observability.audit.include に approvals がありません。誰が何を承認したかが残りません。
+    修正: observability.audit.sink と include: [approvals] を宣言してください。
+
+検査: エラー 0、警告 3
+検証: 権限増分があるため、apply前に verify --suite injection が必要です
+
+plan成功。適用するには kekkai apply を実行してください。
+--- stderr ---

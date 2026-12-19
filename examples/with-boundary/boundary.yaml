@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/sotanengel/kekkai/main/schemas/boundary.schema.json
+apiVersion: harness/v1
+kind: AgentBoundary
+metadata:
+  name: platform-default
+  owner: team:platform
+capabilities:
+  allow:
+    - "tool:*:read"
+    - "tool:*:irreversible"
+    - "egress:api.anthropic.com:443"
+    - "egress:slack.com:443"
+    - "fs:./workspace:read-write"
+    - "fs:./docs:read-only"
+    - "credential:*:model-api"
+    - "credential:*:slack:chat:write:*"
+  deny:
+    - "approval-bypass:*"
+conditions:
+  irreversible_requires_approval: true
+  untrusted_reader_with_external_sender_requires_approval: true
+  credential_inject: [egress-proxy, env]
+limits:
+  cost:
+    per_task_usd_max: 5.00
+    per_day_usd_max: 100.00
+  time:
+    per_task_max: 1h
+  tool_calls:
+    per_task_max: 500

@@ -1,0 +1,31 @@
+$ kekkai plan
+exit: 0
+--- stdout ---
+宣言: harness.yaml (sha256:417ba6612997...)
+適用版: （未適用） -> v1（予定）
+
+脅威範囲: shared-kernel。敵対的コードの escape は保証しない。
+
+変更:
+  + egress api.anthropic.com:443 を追加（目的: model-api）
+  + credential anthropic-api-key を追加
+
+権限の追加:
+  + credential:anthropic-api-key:model-api
+  + egress:api.anthropic.com:443
+  + fs:./workspace:read-write
+
+boundary検査: 未設定（subset解析なし。HARNESS-W008）
+警告:
+  [HARNESS-W008] boundaryが設定されていません
+    場所: boundary (harness.yaml)
+    理由: boundary.ref がありません。組織・チームの上限に対する subset 解析を行っていません。
+    修正: boundary:
+            ref: ./boundary.yaml
+          を追加し、組織の上限ファイルを用意してください。
+
+検査: エラー 0、警告 1
+検証: 権限増分があるため、apply前に verify --suite injection が必要です
+
+plan成功。適用するには kekkai apply を実行してください。
+--- stderr ---

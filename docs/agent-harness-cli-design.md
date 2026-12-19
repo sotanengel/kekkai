@@ -2,6 +2,7 @@
 
 - 版: 0.2（2026-12-13、先行事例の再調査とboundary検査の前倒しを反映）
 - 対象読者: 実装担当（Cursor等コーディングエージェントおよびレビューするエンジニア）
+- 本書は利用者向けではない。利用者が読む宣言スキーマとルール一覧は [docs/manifest.md](manifest.md) と [docs/rules.md](rules.md) にある。
 - 本書の位置づけ: 実装仕様。曖昧な箇所は「未決事項」（§13）に集約し、それ以外は本書の記述を正とする。
 
 ## 1. 概要
@@ -306,88 +307,23 @@ waivers: []                  # §6.4。例外許可は理由と期限つきで�
 
 ### 3.2 フィールド定義
 
-#### トップレベル
-
-| フィールド | 型 | 必須 | 既定値 | 説明 |
-|---|---|---|---|---|
-| `apiVersion` | string | ○ | — | `harness/v1`固定。将来の移行用 |
-| `kind` | string | ○ | — | `AgentEnvironment`固定 |
-| `metadata.name` | string | ○ | — | 英小文字・数字・ハイフン。環境の識別子 |
-| `metadata.description` | string | — | `""` | 人間向け説明 |
-| `model` | object | ○ | — | §3.2.1 |
-| `runtime` | object | ○ | — | §3.2.2 |
-| `tools` | array | — | `[]` | §3.2.3。空が安全な既定 |
-| `credentials` | array | — | `[]` | §3.2.4 |
-| `approvals` | object | — | 下記 | 承認ゲートの既定 |
-| `limits` | object | ○ | — | §3.2.5。コストと時間の上限は必須 |
-| `verification` | object | — | 空 | §8 |
-| `boundary` | object | — | なし | §3.2.7。なしの場合は警告（HARNESS-W008）し、subset解析を行わない |
-| `waivers` | array | — | `[]` | §6.4 |
+フィールド、型、必須/任意、既定値、書ける値、意味の一覧は生成物 [docs/manifest.md](manifest.md) を正とする。同じ表をここへ複製しない。以下は表に収まらない実装上の注意だけを残す。
 
 #### 3.2.1 model
 
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `provider` | enum | ○ | `openai` / `anthropic` / `local` / `custom`。検査ロジックはproviderに依存しない |
-| `name` | string | ○ | モデル名。自由文字列 |
-| `credential` | string | △ | credentials内の名前参照。`local`の場合は省略可 |
-| `endpoint` | string | — | `custom`時の接続先。egress宣言と一致しなければならない（HARNESS-E004） |
+検査ロジックは `provider` に依存しない。`credential` は `local` 以外で必要。`endpoint` は `custom` のときだけ書け、egress 宣言と一致しなければならない（HARNESS-E004）。
 
 #### 3.2.2 runtime
-
-| フィールド | 型 | 必須 | 既定値 | 説明 |
-|---|---|---|---|---|
-| `backend` | enum | ○ | `docker` | MVPは`docker`のみ。他の値はplanでエラー |
-| `image` | string | ○ | — | コンテナイメージ。タグ必須、`latest`は警告（HARNESS-W003） |
-| `resources.cpu` | string | — | `"1"` | Docker形式 |
-| `resources.memory` | string | — | `2Gi` | |
-| `resources.timeout` | duration | ○ | — | 1タスクの上限。`limits.time.per_task`と一致させる |
-| `filesystem.workspace.path` | string | — | `./workspace` | エージェントの作業領域 |
-| `filesystem.workspace.mode` | enum | — | `read-write` | `read-only` / `read-write` / `none` |
-| `filesystem.mounts[]` | array | — | `[]` | 追加マウント。`mode`既定は`read-only` |
-| `filesystem.tmp_size` | string | — | `512Mi` | tmpfs上限 |
-| `network.egress[]` | array | — | `[]` | 許可する接続先。空なら外部接続なし |
-| `network.egress[].host` | string | ○ | — | ホスト名。ワイルドカードは原則エラー（HARNESS-E005） |
-| `network.egress[].port` | int | — | `443` | |
-| `network.egress[].purpose` | string | ○ | — | `model-api`または`tool:<tool名>`。目的のないegressはエラー |
-| `network.dns` | enum | — | `restricted` | `restricted`はegress宣言ホストのみ解決可能 |
 
 パスは宣言ファイルのあるディレクトリからの相対パスとして解決する。ホームディレクトリ全体や`/`のマウントはエラー（HARNESS-E006）。絶対パスを一律には禁止しない。危険リスト（`/proc`、`/sys`、`/dev`、`/run`、`/var`、`/usr`、`/bin`、`/root`、`/etc`、`/home`、`.ssh`、`.aws`、`.harness`、`docker.sock`など）に当たる宣言と、symlinkを辿った実体がそこに落ちる宣言をE006にする。存在しないパスは存在する親まで解決してから判定する。宣言ディレクトリの中に実体が留まる通常の相対パスは、ホスト上の置き場所が`/var`配下でもエラーにしない。
 
 #### 3.2.3 tools[]
 
-| フィールド | 型 | 必須 | 既定値 | 説明 |
-|---|---|---|---|---|
-| `name` | string | ○ | — | 一意。英小文字・数字・ハイフン |
-| `source` | enum | ○ | — | `mcp` / `local` / `http` |
-| `command` | array[string] | △ | — | `mcp`/`local`時必須。シェル経由実行は禁止し、argv配列で書く |
-| `version` | string | — | — | toolバイナリの版。`digest`と両方無いと警告（HARNESS-W017） |
-| `digest` | string | — | — | `sha256:`と64桁の16進数。`version`と両方無いと警告 |
-| `url` | string | △ | — | `http`時必須。egress宣言と一致必須 |
-| `permissions.filesystem` | enum | — | `none` | `none` / `read-only` / `read-write` |
-| `permissions.network` | enum | — | `none` | `none` / `egress-declared` |
-| `permissions.irreversible` | bool | — | `false` | 削除・送金・外部送信など取り消せない作用を持つか |
-| `input_trust` | enum | — | `untrusted` | このtoolが読む入力の信頼度。Web・メール・外部ファイルを読むものは`untrusted` |
-| `credentials` | array[string] | — | `[]` | このtoolに渡すcredential名 |
-| `approval` | enum | — | `none` | `required` / `none`。`irreversible: true`なら`required`必須 |
-| `description` | string | — | `""` | 人間向け説明 |
-
 `input_trust`の既定値を`untrusted`にするのは意図的である。宣言を省略したtoolは信用できない入力を読むものとして扱い、外部送信toolとの同居検査（HARNESS-E007）に引っかかる。安全側に倒す。
 
 #### 3.2.4 credentials[]
 
-| フィールド | 型 | 必須 | 既定値 | 説明 |
-|---|---|---|---|---|
-| `name` | string | ○ | — | 一意 |
-| `source` | enum | ○ | — | `env` / `file` / `vault-ref` |
-| `env` | string | △ | — | `source: env`時の環境変数名 |
-| `path` | string | △ | — | `source: file`時のパス。宣言ファイル外（例: `~/.config/...`）を推奨 |
-| `ref` | string | △ | — | `source: vault-ref`時の参照文字列。MVPでは未解決でもplanは通すが警告 |
-| `scope` | string | ○ | — | 権限スコープの宣言。自由文字列だが§6の検査対象 |
-| `lifetime` | enum | — | `session` | `session` / `short-lived` / `long-lived`。`long-lived`は警告 |
-| `max_ttl` | duration | △ | — | `short-lived`時必須 |
-| `inject` | enum | — | `egress-proxy` | `egress-proxy` / `env` / `file`。`env`は警告（プロセス環境から読めるため） |
-| `preset` | string | △ | — | `inject: egress-proxy` のとき必須。`claude-code` / `codex` / `gemini-cli` または `proxy_presets` の名前。省略時の header 既定値は無い。`gemini-cli` は plan エラー |
+`path` は宣言ファイル外（例: `~/.config/...`）を推奨する。`vault-ref` は MVP では未解決でも plan は通すが警告する。`inject: env` はプロセス環境から読めるため警告する。`inject: egress-proxy` のとき `preset` が必要で、省略時の header 既定値は無い。`gemini-cli` は plan エラー。
 
 `proxy_presets` は独自 API 用。`name`, `header`, `format`（`{value}` を1つ含む）, `upstream`, `port`, `path_prefix`, `base_url_env`, `placeholder_env` はすべて必須で、省略時の既定値は無い。組み込み名の再定義はスキーマエラー。上流ホストは宣言で固定し、リクエストから組み立てない。
 
@@ -397,24 +333,11 @@ toolが必要とするスコープは、tool定義側に任意フィールド`re
 
 #### 3.2.5 limits
 
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `cost.per_task_usd` | number | ○ | 1タスクのコスト上限。未設定はエラー（HARNESS-E008） |
-| `cost.per_day_usd` | number | — | 1日の上限 |
-| `time.per_task` | duration | ○ | 1タスクの時間上限。未設定はエラー |
-| `tool_calls.per_task` | int | — | tool呼び出し回数上限。既定200 |
-
 上限の執行（実際に止めること）はランタイム側の責務であり、本ツールは宣言の存在と妥当性を検査し、生成物に上限値を埋め込むところまでを行う。執行の保証範囲は§9.3に明記する。
 
 #### 3.2.6 approvals
 
-| フィールド | 型 | 既定値 | 説明 |
-|---|---|---|---|
-| `default` | enum | `required-for-irreversible` | `required-for-irreversible` / `required-for-all` / `none`。`none`は警告 |
-| `approvers` | array[string] | `[]` | 承認者の識別子。MVPでは記録のみ |
-| `timeout` | duration | `24h` | 承認待ちの上限 |
-
-`timeout` は承認を要求した時刻からの長さで、既定は `24h` のままである。状態機械が受け取る期限は、その要求に対応する絶対時刻一つである。決定用と実行開始用で分けない。同一IDの延長はしない。期限後にやり直すときは新しい承認IDを要求する。
+`approvers` は MVP では記録のみ。`timeout` は承認を要求した時刻からの長さで、既定は `24h` のままである。状態機械が受け取る期限は、その要求に対応する絶対時刻一つである。決定用と実行開始用で分けない。同一IDの延長はしない。期限後にやり直すときは新しい承認IDを要求する。
 
 期限の意味は次の3つである。
 
@@ -472,15 +395,7 @@ limits:
     per_task_max: 500
 ```
 
-フィールドの意味は以下である。
-
-| フィールド | 説明 |
-|---|---|
-| `metadata.owner` | boundaryの所有者。超過を解消するには、宣言を直すか、この所有者の承認でboundary自体を変更する |
-| `capabilities.allow[]` | 許可するcapabilityパターン。§5.3の文字列形式に`*`ワイルドカードを許す |
-| `capabilities.deny[]` | 明示的に禁止するパターン。allowより優先する（forbid-wins） |
-| `conditions` | capability単体では表せない組合せ条件。承認必須、untrusted読み手と外部送信者の同居条件、credential注入方式の許可集合 |
-| `limits.*_max` | 宣言のlimitsが超えてはならない上限値 |
+フィールドの意味は [docs/manifest.md](manifest.md) を正とする。`deny` は allow より優先する（forbid-wins）。超過を解消するには、宣言を直すか、`metadata.owner` の承認で boundary 自体を変更する。
 
 `init`は、緩い既定ではなく制限的なboundary.yamlの雛形も生成する。boundary参照がない宣言はplanを通すが、警告（HARNESS-W008）を出し、出力に「boundary未設定のためsubset解析なし」と明記する。黙って検査を省かない。
 
@@ -685,29 +600,7 @@ severityは`error`（plan失敗）と`warning`（plan成功、表示のみ）の
 
 検査は2層に分ける。第1層はパターンlintで、宣言の形そのものを見る（E001〜E012、W001〜W008）。第2層は意味的検査で、宣言が許可する作用の集合がboundary内に収まるかを見る（E013、§5.4）。パターンlintは「危ない書き方」を止め、意味的検査は「組合せた結果として上限を超える」ものを止める。どちらか一方では足りない。たとえばegress先が1つずつは正しく見えても、boundaryのallowにないホストならE013で落ちる。逆にboundary内に収まっていても、credential直書き（E010）は第1層で落ちる。
 
-| ID | severity | 内容 | 検出ロジック |
-|---|---|---|---|
-| HARNESS-E001 | error | tool権限が宣言範囲を超過 | toolの`permissions`がruntime宣言（fsマウント、egress）と矛盾。例: `network: egress-declared`なのにegress宣言が空 |
-| HARNESS-E002 | error | irreversible toolに承認なし | `permissions.irreversible=true`かつ`approval != required` |
-| HARNESS-E003 | error | credentialスコープが広すぎる | scopeに`admin`/`*:*`/`full-access`等を含む、またはtoolの`requires_scope`を明らかに超える |
-| HARNESS-E004 | error | egress未宣言の接続先 | toolの`url`やmodelの`endpoint`のホストがegress宣言にない |
-| HARNESS-E005 | error | egressワイルドカード | hostが`*`または`*.`始まり。waiverでのみ許可 |
-| HARNESS-E006 | error | 危険なマウント | `/`、ホーム全体、`.ssh`、`.aws`、システムディレクトリ（`/proc`等）、symlink経由でそれらに落ちるパス |
-| HARNESS-E007 | error | untrusted読み手と外部送信の同居 | `input_trust: untrusted`のtoolと、irreversibleかつnetworkありのtoolが同居し、後者に承認がない |
-| HARNESS-E008 | error | 上限未設定 | `limits.cost.per_task_usd`または`limits.time.per_task`が欠落・0以下 |
-| HARNESS-E009 | error | 参照不整合 | toolが未宣言credentialを参照、egressのpurposeが未宣言toolを参照等 |
-| HARNESS-E010 | error | credential値の直書き | 宣言内にAPIキーらしい文字列（既知プレフィックス、高エントロピー文字列）を検出 |
-| HARNESS-E011 | error | シェル経由のtool実行 | `command`が文字列（argv配列でない）、または`sh -c`等を含む |
-| HARNESS-E012 | error | 承認なし不可逆作用の新規追加 | capability diffに`approval-bypass:`の増分がある（E002と重なる場合は両方出す） |
-| HARNESS-E013 | error | boundary超過 | 宣言のcapability、conditions、limitsがboundary内に収まらない。SMT/SymCC相当のsubset解析で反例を提示する（§5.4）。waiver不可（§6.4） |
-| HARNESS-W001 | warning | credentialのenv注入 | `inject: env`。egress-proxy推奨 |
-| HARNESS-W002 | warning | long-lived credential | `lifetime: long-lived`。短命化を推奨 |
-| HARNESS-W003 | warning | イメージタグがlatest | 再現性が落ちる |
-| HARNESS-W004 | warning | approvals.defaultがnone | 承認の既定が無効 |
-| HARNESS-W005 | warning | workspaceがread-writeかつuntrusted toolあり | 汚染されたファイルが残る経路 |
-| HARNESS-W006 | warning | コスト上限が極端に大きい | per_task_usdが既定閾値（例: 100）超 |
-| HARNESS-W007 | warning | vault-ref未解決 | MVPでは解決できない参照 |
-| HARNESS-W008 | warning | boundary未設定 | `boundary.ref`がない。subset解析を行っていないことをplan出力に明記する |
+現行の全ルール（E001–E019、W001–W023）の一覧は生成物 [docs/rules.md](rules.md) を正とする。同じ表をここへ複製しない。
 
 ### 6.2 エラー表示の形式
 
