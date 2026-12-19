@@ -2,6 +2,15 @@
 
 Homebrew 配布はソースビルド方式である。Formula は GitHub Releases に添付したソース tarball を落とし、利用者の機械で `cargo install --locked` する。GitHub が自動生成する `/archive/refs/tags/*.tar.gz` は圧縮設定が変わると sha256 が変わるため使わない。
 
+Formula はこのリポジトリ直下の `Formula/kekkai.rb` にある。別の tap リポジトリは作らない。利用者は URL を明示してこのリポジトリを tap する。
+
+```sh
+brew tap sotanengel/kekkai https://github.com/sotanengel/kekkai
+brew install sotanengel/kekkai/kekkai
+```
+
+タグ `v0.1.0` の push、Release 資産（ソース tarball と sha256）、Formula の url/sha256 実値が揃うまで、README の Install 節は「準備中」と書く。3点が揃う前に、今すぐ入る書き方にしない。
+
 ## 版とタグ
 
 - crate の版は `Cargo.toml` の `version` である。
@@ -50,25 +59,32 @@ https://github.com/sotanengel/kekkai/releases/download/v0.1.0/kekkai-0.1.0-src.t
 
 Formula の `url` と `sha256` はこの資産に合わせる。
 
-## tap の Formula 更新
+## Formula の更新（手動）
 
-tap リポジトリは `sotanengel/homebrew-kekkai` である。このリポジトリの作成は人間が行う。エージェントは外部リポジトリを作らない。
+リリースの頻度が低いあいだ、Formula の `url` と `sha256` は手で更新する。タグ push のジョブから本体へ書き込む自動化はしない。書き込み用トークンも置かない。
 
-Formula のドラフトは kekkai 側の `packaging/homebrew/Formula/kekkai.rb` にある。tap を作ったあと、人間がそこへ移す。
+Release が公開されたあと、次の順で進める。
 
-リリースのたびに `url` と `sha256` を手で書き換える運用は続けない。tap 作成後は、tap 側に定期ジョブを置く。
+1. Release 資産を落とし、公開された sha256 ファイルと突き合わせる。
+2. 計算した digest を `Formula/kekkai.rb` の `sha256` に書く。`url` がその版の tarball を指すことも確認する。
+3. README の「準備中」表記を外す。この変更は Formula 更新と同じコミットでよい。
 
-- tap 側ジョブが kekkai の最新 Release を読む（公開資産なので読み取りに追加トークンは不要）。
-- tarball を落として sha256 を計算する。
-- Formula の `url` と `sha256` を更新する PR を tap 自身に出す。
-- 書き込みは tap リポジトリの `GITHUB_TOKEN` で行う。kekkai 側に tap 書き込み用の PAT は置かない。
-- 秘密情報は人間が用意する。エージェントはトークンを作らない、置かない。
+照合例（macOS）:
 
-tap がまだ無いあいだは、Release の sha256 を見て Formula ドラフトを手で更新する。
+```sh
+gh release download v0.1.0 --pattern 'kekkai-0.1.0-src.tar.gz*'
+shasum -a 256 kekkai-0.1.0-src.tar.gz
+cat kekkai-0.1.0-src.tar.gz.sha256
+```
+
+Linux では `shasum -a 256` の代わりに `sha256sum` を使う。`shasum` / `sha256sum` の出力、公開された `.sha256` ファイル、Formula の `sha256` 行が一致しないままコミットしない。
+
+チェックサムが違うと Homebrew のインストールは止まる。この性質は維持する。チェックサムは省かない。
 
 ## やってはいけないこと
 
 - CI が赤のままタグを切ること。
 - GitHub 自動生成の source archive URL を Formula に書くこと。
 - チェックサムを省くこと。
-- tap 用トークンを kekkai リポジトリや workflow に書くこと。
+- 別の tap リポジトリを作ること。
+- Formula 更新用のトークンをこのリポジトリや workflow に書くこと。

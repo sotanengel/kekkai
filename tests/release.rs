@@ -110,7 +110,7 @@ fn release_workflow_publishes_a_git_archive_tarball_and_sha256() {
 }
 
 #[test]
-fn release_docs_require_green_main_ci_and_describe_tap_updates() {
+fn release_docs_require_green_main_ci_and_describe_in_repo_formula_updates() {
     let text = read("docs/release.md");
     assert!(
         text.contains("main") && (text.contains("CI") || text.contains("ci")),
@@ -121,8 +121,28 @@ fn release_docs_require_green_main_ci_and_describe_tap_updates() {
         "docs/release.md must describe the v-prefixed tag form"
     );
     assert!(
-        text.contains("homebrew-kekkai") || text.contains("tap"),
-        "docs/release.md must describe how the tap Formula is updated"
+        text.contains("Formula/kekkai.rb"),
+        "docs/release.md must say the Formula is updated in this repository"
+    );
+    assert!(
+        !text.contains("packaging/homebrew"),
+        "docs/release.md must not point at the old packaging draft path"
+    );
+    assert!(
+        text.contains("sha256"),
+        "docs/release.md must keep checksum verification"
+    );
+    assert!(
+        text.contains("shasum") || text.contains("sha256sum"),
+        "docs/release.md must give a command that compares the release digest with the Formula"
+    );
+    assert!(
+        text.contains("準備中"),
+        "docs/release.md must describe when the README preparing notice is removed"
+    );
+    assert!(
+        !text.contains("homebrew-kekkai"),
+        "docs/release.md must not describe a separate tap repository"
     );
     assert!(
         !text.to_lowercase().contains("ghp_"),
