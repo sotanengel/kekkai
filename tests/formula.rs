@@ -40,11 +40,11 @@ fn formula_declares_identity_license_and_source_build() {
 }
 
 #[test]
-fn formula_sha256_is_the_published_v0_1_0_digest() {
+fn formula_sha256_is_the_published_v0_1_1_digest() {
     let text = formula();
     assert!(
         text.contains(
-            "url \"https://github.com/sotanengel/kekkai/releases/download/v0.1.0/kekkai-0.1.0-src.tar.gz\""
+            "url \"https://github.com/sotanengel/kekkai/releases/download/v0.1.1/kekkai-0.1.1-src.tar.gz\""
         ),
         "Formula url must stay the release source tarball"
     );
@@ -56,9 +56,9 @@ fn formula_sha256_is_the_published_v0_1_0_digest() {
     );
     assert!(
         text.contains(
-            "sha256 \"c7d62e74f8192d53558681bb71154327b514171dee055634464ff7d929e6db04\""
+            "sha256 \"fc0ce6b118a825926ae84c297ae6f4b07540438f87af37a31cd5b82485b4d738\""
         ),
-        "Formula sha256 must match the published kekkai-0.1.0-src.tar.gz digest"
+        "Formula sha256 must match the published kekkai-0.1.1-src.tar.gz digest"
     );
 }
 
