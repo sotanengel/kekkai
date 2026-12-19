@@ -1,7 +1,213 @@
 # kekkai
-Generate a default-deny sandbox for your AI agent in one command. plan catches over-broad permissions before apply.
 
-## Usage
+Declare the environment an AI agent runs in. kekkai checks the
+declaration before anything runs, then generates the environment
+that enforces it.
+
+You write one YAML file: which hosts the agent can connect to, which
+tools it can run, which credentials it may use, what needs human
+approval. `kekkai plan` compares that declaration against the last
+applied state and fails on permission mistakes — over-broad egress,
+unpinned tools, missing resource limits, irreversible tools without
+approval, credentials with admin-like scopes. The mistake surfaces as
+a plan error naming the rule and the line to fix, while nothing has
+run yet. Only a declaration that passes plan gets turned into
+container and proxy configuration.
+
+The starting point is closed. Nothing is reachable, runnable, or
+usable until the declaration opens it, in writing, one hole at a
+time. That is the default-deny part, and it is also the name: 結界
+(kekkai), a barrier that lets declared traffic through and keeps
+everything else out.
+
+The declaration describes an agent environment, not a particular
+kind of agent. A coding agent is one case; an agent that reads
+documents, calls internal APIs, or runs scheduled jobs declares the
+same things — hosts, tools, credentials, approvals — and gets the
+same checks. The built-in tool presets today cover Claude Code and
+Codex, because those are the tools with base-URL replacement to
+preset; the declaration and the generated environment are not
+limited to them.
+
+kekkai is vendor-neutral. It generates Docker Compose, Envoy, and
+Unbound configuration from your declaration instead of tying you to
+one model provider's managed sandbox, so the declaration is not
+rewritten when you change tools or model providers.
+
+Because the declaration is the single source the environment is
+generated from, the enforcement follows from it:
+
+- **Unapproved destinations do not connect.** General HTTPS goes
+  through a CONNECT proxy that allows only an exact declared
+  `host:port` match. A missing port defaults to 443. Everything else
+  gets a 403, which is distinguishable from a connection failure, so
+  you can tell "blocked by policy" apart from "network is down".
+- **The agent never sees your API key** when the credential uses a
+  Claude Code or Codex preset. The key stays in an internal proxy.
+  The agent sends requests with a placeholder; the proxy swaps in
+  the real credential and forwards to the fixed upstream. A prompt
+  injection that talks the agent into printing its environment gets
+  a placeholder, not a key.
+- **DNS cannot be used to sneak inside.** Name resolution goes
+  through a pinned Unbound that strips private, loopback, link-local,
+  and cloud-metadata addresses from answers before connecting. An
+  allowed hostname that resolves to `169.254.169.254` does not reach
+  the metadata endpoint. The agent itself gets no general resolver,
+  so encoded DNS queries cannot be used as an exfiltration channel
+  either.
+- **Approvals leave a record.** When a tool needs human approval, the
+  record binds the approval to the exact effect (arguments hashed,
+  never stored raw). A rejected action stays rejected across
+  restore; an approved action runs exactly once, and only if it
+  starts before its deadline. Completion after that deadline is
+  accepted when the start was in time.
+
+## Quick start
+
+```sh
+kekkai init          # scaffold harness.yaml with safe defaults
+$EDITOR harness.yaml # declare hosts, tools, credentials, approvals
+kekkai plan          # check the declaration; fails on over-broad permissions
+kekkai verify        # policy tests, injection mock tests, eval hook
+kekkai apply         # write the generated environment
+kekkai status        # applied version and drift
+```
+
+`plan` is where most mistakes surface. Example: declaring an
+irreversible tool without approval fails the plan with the rule ID,
+the place in the file, and how to fix it. Nothing has run yet at
+that point.
+
+## What a declaration looks like
+
+Excerpt from a working manifest (full example in
+`tests/fixtures/safe.yaml`):
+
+```yaml
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: doc-summarizer
+
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    cpu: "1"
+    memory: 2Gi
+    timeout: 30m
+  network:
+    egress:
+      - host: api.anthropic.com
+        port: 443
+        purpose: model-api
+    dns: restricted
+
+credentials:
+  - name: anthropic-api-key
+    source: env
+    env: ANTHROPIC_API_KEY
+    scope: model-api
+    lifetime: session
+    inject: egress-proxy   # key stays in the proxy, not the agent
+    preset: claude-code
+
+approvals:
+  default: required-for-irreversible
+  approvers: ["team:platform"]
+  timeout: 24h
+```
+
+Every egress host needs a purpose. A credential may omit `inject`;
+the default is `egress-proxy`. `inject: egress-proxy` requires a
+`preset`. Unknown fields are errors, not silently ignored, so a typo
+cannot quietly widen what the agent may do.
+
+## How enforcement works
+
+Two proxy paths, chosen per destination:
+
+1. **General HTTPS** is CONNECT passthrough. The proxy checks the
+   `:authority` against your declared `host:port` pairs and tunnels
+   TLS without decrypting it. No CA to distribute, no plaintext in
+   the proxy.
+2. **Credential-bearing APIs** are redirected to an internal reverse
+   proxy via base-URL replacement (Claude Code:
+   `ANTHROPIC_BASE_URL`; Codex: agent-home `config.toml`). The proxy
+   strips known key headers, injects the declared one, and connects
+   with TLS to the fixed upstream. The injection port is not
+   published to the host.
+
+Name resolution for both paths goes through a pinned Unbound with
+`private-address` filtering. If Unbound is down, allowed hosts fail
+closed rather than resolving around the filter.
+
+## What kekkai does not do
+
+Honest limits, so you can judge the fit:
+
+- **It generates and checks; it does not run your agent.** kekkai
+  writes Compose/Envoy/Unbound configuration and validates
+  declarations. Starting containers is your runtime's job. `status`
+  reports applied files (`file_only`), not running containers.
+  `--detailed-exitcode` makes file drift exit 1; without the flag,
+  drift still exits 0. Exit code 3 remains reserved.
+- **A hostname that resolves to a public IP is allowed.** The DNS
+  filter removes special-purpose addresses; it cannot tell that a
+  public address is the "wrong" one. Literal-IP connections and
+  direct TCP outside the proxy paths are declared unsupported in the
+  generated artifacts, not silently assumed safe.
+- **A 503 is not a policy verdict.** Unbound being down fails closed
+  with 503, and that response cannot be told apart from an upstream
+  failure. A 403 remains distinguishable from a connection failure.
+- **Agent name lookup that never goes through the proxy** depends on
+  the agent sitting only on an internal network, and on Docker
+  Engine 25.0.5 or newer not forwarding embedded DNS from that
+  network ([CVE-2024-29018](https://nvd.nist.gov/vuln/detail/cve-2024-29018)).
+  Older engines can still send that query out.
+- **Envoy 1.40.2 can skip upstream RBAC on an extra Happy Eyeballs
+  address** outside the special-purpose range
+  ([envoy#48779](https://github.com/envoyproxy/envoy/issues/48779)).
+  That path is unsupported.
+- **Gemini CLI is excluded from credential injection in v1.** Its
+  base URL must be HTTPS outside localhost, which the internal
+  reverse proxy does not provide. A declaration that asks for it
+  stops at plan time instead of generating something broken. Use
+  `inject: env` or leave it out.
+- **The built-in injection suite is a deterministic mock.** It does
+  not measure a real model's resistance. That stays with your
+  `verification.eval.command` hook. `verify --suite eval` fails when
+  that hook is not defined. kekkai does not guarantee that a model
+  will resist injection; it guarantees that a fooled agent can only
+  reach what the declaration opened.
+- **`verify --suite eval` runs a command from the manifest.** Do not
+  run verify on untrusted manifests without reviewing that command.
+- **Credential scope text is free-form.** kekkai warns about
+  credentials in manifests and broad scopes (`admin`, `superuser`,
+  `full-access`, and similar words). Boundary scope inclusion is the
+  control that holds. kekkai does not check that a credential is
+  rotated or that the provider will accept it.
+- **Complete static analysis is a backstop, not a sandbox.** Shell
+  and interpreter checks (`HARNESS-E011`) reject wrappers (`env`,
+  `command`, `exec`, `timeout`, `nice`, `setsid`, `nohup`, `stdbuf`,
+  `xargs`, `find -exec`, `busybox`) when the next command is a shell
+  or an inline interpreter (`python -c`, `deno eval`, `php -r`,
+  `lua -e`, `osascript -e`, `powershell -Command`), and a few known
+  escape utilities (`curl`, `wget`, `sed` execute, `vim -c`,
+  `git -c core.pager`, `make -f -`, `tar --to-command`, `ssh`,
+  `nc -e`, `socat EXEC`). A renamed binary, a new flag, or a script
+  that is not in that list still passes. The boundary and the
+  container sandbox are the controls that hold. A normal MCP launch
+  such as `["doc-search-mcp", "--readonly"]` is allowed.
+- **The declaration being operationally correct is not guaranteed.**
+  Checks look for internal contradiction and dangerous shape, not
+  for whether the business decision is right. Cost-limit enforcement
+  is runtime-dependent; kekkai requires the declaration and writes
+  it into generated artifacts. Compromise of the host OS or the
+  Docker daemon is out of scope. An approver judging the request
+  correctly is not guaranteed.
+
+## Commands
 
 ### Command Flow
 
@@ -142,46 +348,6 @@ and `fix`), and `summary` (`errors` and `warnings`).
 | `1` | One or more rules reported an error, or verify/apply failed. |
 | `2` | The manifest could not be checked: it is missing or unreadable, is not valid YAML, or breaks the schema (for example an unknown field or a duplicate tool or credential name). Invalid command-line arguments also exit with `2`. |
 | `3` | Reserved for Docker/runtime connection failure (not yet implemented). |
-
-## Security Considerations
-
-### Trust Boundary for verify
-
-The `verify --suite eval` command runs `verification.eval.command` from the
-manifest. This is intentional—it allows custom evaluation hooks—but means you
-should **not run verify on untrusted manifests** without first reviewing the
-eval command.
-
-### What kekkai Does NOT Guarantee
-
-- **Runtime enforcement**: kekkai generates artifacts and validates manifests,
-  but does not currently run containers or enforce limits at runtime. The
-  generated `policy.json` and other artifacts are inputs to a runtime harness.
-  `status` reports whether files were applied (`file_only`). It does not
-  inspect running containers. `--detailed-exitcode` makes file drift exit 1;
-  without the flag, drift still exits 0. Exit code 3 remains reserved.
-- **Injection tests**: the built-in injection suite is a deterministic mock.
-  It does not measure a real model's resistance. That evaluation stays with
-  `verification.eval.command`. If the hook command is missing, verify fails.
-- **Network isolation**: Egress rules are declarations; actual network
-  enforcement depends on the runtime environment (Docker network policies,
-  Envoy sidecar, etc.).
-- **Credential security**: kekkai warns about credentials in manifests and
-  broad scopes (`admin`, `superuser`, `full-access`, and similar words),
-  but scope text is free-form. Boundary scope inclusion is the control that
-  holds. kekkai does not check that a credential is rotated or that the
-  provider will accept it.
-- **Complete static analysis**: Shell and interpreter checks (`HARNESS-E011`)
-  are a backstop, not a sandbox. They reject wrappers (`env`, `command`,
-  `exec`, `timeout`, `nice`, `setsid`, `nohup`, `stdbuf`, `xargs`, `find
-  -exec`, `busybox`) when the next command is a shell or an inline
-  interpreter (`python -c`, `deno eval`, `php -r`, `lua -e`, `osascript -e`,
-  `powershell -Command`), and a few known escape utilities (`curl`,
-  `wget`, `sed` execute, `vim -c`, `git -c core.pager`, `make -f -`,
-  `tar --to-command`, `ssh`, `nc -e`, `socat EXEC`). A renamed binary,
-  a new flag, or a script that is not in that list still passes. The
-  boundary and the container sandbox are the controls that hold. A normal
-  MCP launch such as `["doc-search-mcp", "--readonly"]` is allowed.
 
 ## Development
 
