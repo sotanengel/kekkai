@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
-use crate::manifest::model::{CredentialSource, Draft, Inject, Manifest};
+use crate::manifest::model::{CredentialSource, DnsFilter, Draft, Inject, Manifest};
 
 use super::preset::{self, InjectRoute};
+use super::special_purpose::{DNS_FILTER_ADDRESS, DNS_FILTER_GATEWAY, DNS_FILTER_SUBNET};
+use super::unbound;
 
 #[allow(clippy::too_many_lines)]
 pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Path) -> String {
@@ -54,21 +56,20 @@ pub(super) fn render(manifest: &Manifest<Draft>, header: &str, manifest_dir: &Pa
 
     let agent_env_extras = agent_environment(manifest, &routes);
     let proxy_environment = egress_proxy_environment(&routes);
-    let networks_block = if has_external {
-        "networks:
-  internal:
-    driver: bridge
-    internal: true
-  external:
-    driver: bridge
-"
+    let filter = &manifest.runtime.network.dns_filter;
+    let agent_dns = resolver_dns(filter.enabled);
+    let agent_depends = if filter.enabled {
+        "    depends_on:\n      - egress-proxy\n      - dns-filter\n"
     } else {
-        "networks:
-  internal:
-    driver: bridge
-    internal: true
-"
+        "    depends_on:\n      - egress-proxy\n"
     };
+    let proxy_depends = if filter.enabled {
+        "    depends_on:\n      - dns-filter\n"
+    } else {
+        ""
+    };
+    let dns_filter_service = dns_filter_service(name, filter, has_external);
+    let networks_block = networks_block(filter.enabled, has_external);
 
     format!(
         "{header}\
@@ -86,7 +87,7 @@ services:
     mem_limit: {memory}
     networks:
       - internal
-    volumes:
+{agent_dns}    volumes:
       - type: bind
         source: {workspace}
         target: /workspace
@@ -94,13 +95,11 @@ services:
         target: /tmp
         tmpfs:
           size: {tmp}
-{mounts}    depends_on:
-      - egress-proxy
-    environment:
+{mounts}{agent_depends}    environment:
       HTTPS_PROXY: http://egress-proxy:10000
       HTTP_PROXY: http://egress-proxy:10000
       NO_PROXY: localhost,127.0.0.1
-{agent_env_extras}
+{agent_env_extras}{dns_filter_service}
   egress-proxy:
     image: envoyproxy/envoy:v1.40.2
     container_name: kekkai-{name}-egress
@@ -110,8 +109,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    networks:
-{proxy_networks}    volumes:
+{agent_dns}    networks:
+{proxy_networks}{proxy_depends}    volumes:
       - type: bind
         source: ./egress-proxy.yaml
         target: /etc/envoy/envoy.yaml
@@ -120,6 +119,45 @@ services:
 {proxy_environment}
 {networks_block}"
     )
+}
+
+fn resolver_dns(enabled: bool) -> String {
+    if enabled {
+        format!("    dns:\n      - {DNS_FILTER_ADDRESS}\n")
+    } else {
+        String::new()
+    }
+}
+
+fn dns_filter_service(name: &str, filter: &DnsFilter, has_external: bool) -> String {
+    if !filter.enabled {
+        return String::new();
+    }
+    let tag = unbound::image_tag(filter);
+    let mut networks =
+        format!("    networks:\n      internal:\n        ipv4_address: {DNS_FILTER_ADDRESS}\n");
+    if has_external {
+        networks.push_str("      external: {}\n");
+    }
+    format!(
+        "  dns-filter:\n    build:\n      context: ./dns-filter\n    image: kekkai-dns-filter:{tag}\n    container_name: kekkai-{name}-dns\n    user: \"65532:65532\"\n    read_only: true\n    security_opt:\n      - no-new-privileges:true\n    cap_drop:\n      - ALL\n    restart: on-failure\n{networks}    tmpfs:\n      - /tmp\n    volumes:\n      - type: bind\n        source: ./unbound.conf\n        target: /etc/unbound/unbound.conf\n        read_only: true\n    command: [\"/usr/sbin/unbound\", \"-d\", \"-c\", \"/etc/unbound/unbound.conf\"]\n"
+    )
+}
+
+fn networks_block(filter_enabled: bool, has_external: bool) -> String {
+    let internal = if filter_enabled {
+        format!(
+            "  internal:\n    driver: bridge\n    internal: true\n    ipam:\n      config:\n        - subnet: {DNS_FILTER_SUBNET}\n          gateway: {DNS_FILTER_GATEWAY}\n"
+        )
+    } else {
+        "  internal:\n    driver: bridge\n    internal: true\n".to_owned()
+    };
+    let external = if has_external {
+        "  external:\n    driver: bridge\n"
+    } else {
+        ""
+    };
+    format!("networks:\n{internal}{external}")
 }
 
 /// Resolves a bind mount source against the manifest directory as an absolute path.

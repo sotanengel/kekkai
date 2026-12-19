@@ -47,6 +47,12 @@ pub struct ArtifactHashes {
     pub policy_json: String,
     /// Hash of manifest.snapshot.yaml.
     pub manifest_snapshot: String,
+    /// Hash of unbound.conf. Empty when the filter is off or the release predates it.
+    #[serde(default)]
+    pub unbound_conf: String,
+    /// Hash of dns-filter/Dockerfile. Empty when the filter is off or the release predates it.
+    #[serde(default)]
+    pub unbound_dockerfile: String,
 }
 
 impl ArtifactHashes {
@@ -57,6 +63,8 @@ impl ArtifactHashes {
         egress_proxy: &str,
         policy_json: &str,
         manifest_snapshot: &str,
+        unbound_conf: &str,
+        unbound_dockerfile: &str,
     ) -> Self {
         use sha2::{Digest, Sha256};
         let hash = |data: &str| -> String {
@@ -68,6 +76,8 @@ impl ArtifactHashes {
             egress_proxy: hash(egress_proxy),
             policy_json: hash(policy_json),
             manifest_snapshot: hash(manifest_snapshot),
+            unbound_conf: hash(unbound_conf),
+            unbound_dockerfile: hash(unbound_dockerfile),
         }
     }
 
@@ -81,11 +91,19 @@ impl ArtifactHashes {
             let digest: [u8; 32] = Sha256::digest(&data).into();
             Some(bytes_to_hex(&digest))
         };
+        let hash_optional = |name: &str| -> String {
+            let path = dir.join(name);
+            let data = fs::read(&path).unwrap_or_default();
+            let digest: [u8; 32] = Sha256::digest(&data).into();
+            bytes_to_hex(&digest)
+        };
         Some(Self {
             docker_compose: hash_file("docker-compose.yaml")?,
             egress_proxy: hash_file("egress-proxy.yaml")?,
             policy_json: hash_file("policy.json")?,
             manifest_snapshot: hash_file("manifest.snapshot.yaml")?,
+            unbound_conf: hash_optional("unbound.conf"),
+            unbound_dockerfile: hash_optional("dns-filter/Dockerfile"),
         })
     }
 
@@ -104,6 +122,12 @@ impl ArtifactHashes {
         }
         if self.manifest_snapshot != actual.manifest_snapshot {
             notes.push("manifest.snapshot.yaml が変更されています".to_string());
+        }
+        if self.unbound_conf != actual.unbound_conf {
+            notes.push("unbound.conf が変更されています".to_string());
+        }
+        if self.unbound_dockerfile != actual.unbound_dockerfile {
+            notes.push("dns-filter/Dockerfile が変更されています".to_string());
         }
         notes
     }

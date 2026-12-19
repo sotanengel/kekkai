@@ -22,35 +22,18 @@ use std::fmt::Write as _;
 use crate::manifest::model::{Draft, Manifest};
 
 use super::preset::{self, InjectRoute};
+use super::special_purpose::{DNS_FILTER_ADDRESS, DNS_FILTER_PORT, SPECIAL_PURPOSE_PREFIXES};
 
 /// Shown in every generated Envoy file. CONNECT is not covered by upstream RBAC.
 const DNS_GAP_COMMENT: &str = "\
-# DNS gap: CONNECT passthrough does not check the resolved address, so an allowlisted hostname that resolves to a loopback, private, link-local, metadata, CGNAT, multicast, or broadcast address is still connected. The inject listener denies those addresses on the selected upstream address before connecting. Envoy 1.40.2 does not apply that deny to an additional Happy Eyeballs address (https://github.com/envoyproxy/envoy/issues/48779).\n";
-
-/// Prefixes refused on the inject path. CGNAT is included because
-/// `100.100.100.200` is inside `100.64.0.0/10`.
-const DENY_PREFIXES: &[(&str, u32)] = &[
-    ("0.0.0.0", 8),
-    ("10.0.0.0", 8),
-    ("100.64.0.0", 10),
-    ("127.0.0.0", 8),
-    ("169.254.0.0", 16),
-    ("172.16.0.0", 12),
-    ("192.168.0.0", 16),
-    ("224.0.0.0", 4),
-    ("255.255.255.255", 32),
-    ("::", 128),
-    ("::1", 128),
-    ("fc00::", 7),
-    ("fe80::", 10),
-    ("ff00::", 8),
-];
+# DNS filter: CONNECT and inject clusters resolve only through Unbound. private-address removes loopback, private, link-local, metadata, CGNAT, multicast, broadcast, and IPv4-mapped answers before connect. IPv6 special-purpose addresses are unused because dns_lookup_family is V4_ONLY. Still unsupported: an allowlisted name that resolves to a public address an attacker controls; a literal private IP that bypasses the proxy; a 503 that cannot be told apart from an upstream failure. Happy Eyeballs cannot add a special-purpose address Unbound already removed. Envoy 1.40.2 still skips upstream RBAC on an extra Happy Eyeballs address outside this range (https://github.com/envoyproxy/envoy/issues/48779).\n";
 
 pub(super) fn render(manifest: &Manifest<Draft>, header: &str) -> String {
     let routes = preset::inject_routes(manifest);
+    let dns = logical_dns(manifest);
     let mut clusters = String::new();
-    let connect = connect_listener(manifest, &mut clusters);
-    let inject = inject_listener(&routes, &mut clusters);
+    let connect = connect_listener(manifest, &dns, &mut clusters);
+    let inject = inject_listener(&routes, &dns, &mut clusters);
     if clusters.is_empty() {
         clusters.push_str("  []\n");
     }
@@ -69,7 +52,7 @@ static_resources:
     )
 }
 
-fn connect_listener(manifest: &Manifest<Draft>, clusters: &mut String) -> String {
+fn connect_listener(manifest: &Manifest<Draft>, dns: &str, clusters: &mut String) -> String {
     let mut routes = String::new();
     for (index, egress) in manifest.runtime.network.egress.iter().enumerate() {
         let host = egress.host.text().as_str();
@@ -79,9 +62,7 @@ fn connect_listener(manifest: &Manifest<Draft>, clusters: &mut String) -> String
             clusters,
             "  - name: {cluster}
     connect_timeout: 5s
-    type: LOGICAL_DNS
-    dns_lookup_family: V4_ONLY
-    lb_policy: ROUND_ROBIN
+{dns}    lb_policy: ROUND_ROBIN
     load_assignment:
       cluster_name: {cluster}
       endpoints:
@@ -161,7 +142,7 @@ fn connect_listener(manifest: &Manifest<Draft>, clusters: &mut String) -> String
     )
 }
 
-fn inject_listener(routes: &[InjectRoute], clusters: &mut String) -> String {
+fn inject_listener(routes: &[InjectRoute], dns: &str, clusters: &mut String) -> String {
     if routes.is_empty() {
         return String::new();
     }
@@ -169,7 +150,7 @@ fn inject_listener(routes: &[InjectRoute], clusters: &mut String) -> String {
     let mut route_yaml = String::new();
     for (index, route) in routes.iter().enumerate() {
         let cluster = format!("inject_{index}");
-        push_inject_cluster(clusters, &cluster, &options, route);
+        push_inject_cluster(clusters, &cluster, &options, route, dns);
         let mut remove = String::new();
         for header in &route.remove_headers {
             let _ = writeln!(remove, "                            - {header}");
@@ -235,14 +216,18 @@ fn inject_listener(routes: &[InjectRoute], clusters: &mut String) -> String {
     )
 }
 
-fn push_inject_cluster(clusters: &mut String, cluster: &str, options: &str, route: &InjectRoute) {
+fn push_inject_cluster(
+    clusters: &mut String,
+    cluster: &str,
+    options: &str,
+    route: &InjectRoute,
+    dns: &str,
+) {
     let _ = write!(
         clusters,
         "  - name: {cluster}
     connect_timeout: 5s
-    type: LOGICAL_DNS
-    dns_lookup_family: V4_ONLY
-    lb_policy: ROUND_ROBIN
+{dns}    lb_policy: ROUND_ROBIN
 {options}    transport_socket:
       name: envoy.transport_sockets.tls
       typed_config:
@@ -268,11 +253,26 @@ fn push_inject_cluster(clusters: &mut String, cluster: &str, options: &str, rout
     );
 }
 
+/// c-ares pointed only at Unbound. IPv6 answers are not used (`V4_ONLY`).
+///
+/// <https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/network/dns_resolver/cares/v3/cares_dns_resolver.proto>
+fn logical_dns(manifest: &Manifest<Draft>) -> String {
+    let mut out = String::from("    type: LOGICAL_DNS\n    dns_lookup_family: V4_ONLY\n");
+    if !manifest.runtime.network.dns_filter.enabled {
+        return out;
+    }
+    let _ = write!(
+        out,
+        "    typed_dns_resolver_config:\n      name: envoy.network.dns_resolver.cares\n      typed_config:\n        \"@type\": type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig\n        resolvers:\n          - socket_address:\n              address: {DNS_FILTER_ADDRESS}\n              port_value: {DNS_FILTER_PORT}\n        use_resolvers_as_fallback: false\n"
+    );
+    out
+}
+
 /// Upstream HTTP options for an inject cluster. Official shape:
 /// <https://www.envoyproxy.io/docs/envoy/v1.40.2/configuration/http/http_filters/upstream_rbac_filter>
 fn inject_upstream_options() -> String {
     let mut permissions = String::new();
-    for (prefix, len) in DENY_PREFIXES {
+    for (prefix, len) in SPECIAL_PURPOSE_PREFIXES {
         let _ = write!(
             permissions,
             "                      - matcher:

@@ -1693,6 +1693,33 @@ pub(super) fn w022_approval_audit_missing(input: Input<'_>) -> Vec<Diagnostic> {
     )]
 }
 
+/// W023: hostname CONNECT allows are resolved without Unbound.
+pub(super) fn w023_connect_dns_unfiltered(input: Input<'_>) -> Vec<Diagnostic> {
+    if input.manifest.runtime.network.dns_filter.enabled {
+        return Vec::new();
+    }
+    let hostname = input.manifest.runtime.network.egress.iter().any(|egress| {
+        egress
+            .host
+            .text()
+            .as_str()
+            .parse::<std::net::Ipv4Addr>()
+            .is_err()
+    });
+    if !hostname {
+        return Vec::new();
+    }
+    vec![Diagnostic::new(
+        RuleId::ConnectDnsUnfiltered,
+        FieldPath::root()
+            .field("runtime")
+            .field("network")
+            .field("dns_filter"),
+        "CONNECT 許可にホスト名がありますが、名前解決が Unbound の private-address を通りません。解決結果が loopback、private、link-local、メタデータ、CGNAT、multicast、broadcast でも接続できます。フィルタを入れても、許可名が攻撃者の公開 IP に解決される接続、proxy を経由しないリテラル IP への直接 TCP、503 と上流障害の区別は残ります。この警告は遮断の代わりではありません。",
+        "runtime.network.dns_filter を省略するか enabled: true にしてください。ホスト名の CONNECT 許可をやめる場合は egress の host をリテラル IP だけにしてください。",
+    )]
+}
+
 /// FIX-012: W010 - DNS resolution is open.
 pub(super) fn w010_dns_open(input: Input<'_>) -> Vec<Diagnostic> {
     use crate::manifest::model::Dns;

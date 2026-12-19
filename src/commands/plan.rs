@@ -250,12 +250,16 @@ pub fn run_with_backend(
         .unwrap_or_default();
     let declared = enumerate(&parsed.manifest);
     let mut capability_diff = CapabilityDiff::between(&previous, &declared);
-    if let Some(prev) = state::previous_manifest(&manifest_dir, state.as_ref()) {
+    let previous_manifest = state::previous_manifest(&manifest_dir, state.as_ref());
+    if let Some(prev) = &previous_manifest {
         capability_diff.tool_identity =
-            crate::capability::tool_identity_changes(&prev, &parsed.manifest);
+            crate::capability::tool_identity_changes(prev, &parsed.manifest);
         capability_diff.model_identity =
-            crate::capability::model_identity_change(&prev, &parsed.manifest);
+            crate::capability::model_identity_change(prev, &parsed.manifest);
     }
+    let dns_filter_change = previous_manifest
+        .as_ref()
+        .and_then(|prev| dns_filter_change(prev, &parsed.manifest));
     let current_version = state.as_ref().map(|s| s.current_version);
     let next_version = current_version.unwrap_or(0).saturating_add(1);
 
@@ -269,7 +273,12 @@ pub fn run_with_backend(
         .collect();
     let rules = checked.rules;
 
-    let changes = classify_changes(&parsed.manifest, &capability_diff, state.is_some());
+    let changes = classify_changes(
+        &parsed.manifest,
+        &capability_diff,
+        state.is_some(),
+        dns_filter_change,
+    );
     let (boundary_check, boundary_findings) = run_boundary_check(&manifest_dir, &parsed, &declared);
     findings.extend(boundary_findings);
     // Backend drift (live environment)
@@ -563,10 +572,25 @@ fn locate_finding(parsed: &ParsedManifest, diagnostic: Diagnostic) -> Finding {
     }
 }
 
+fn dns_filter_change(previous: &Manifest<Draft>, next: &Manifest<Draft>) -> Option<String> {
+    let from = dns_filter_label(&previous.runtime.network.dns_filter);
+    let to = dns_filter_label(&next.runtime.network.dns_filter);
+    (from != to).then(|| format!("dns-filter の Unbound 版が {from} から {to} に変わる"))
+}
+
+fn dns_filter_label(filter: &crate::manifest::model::DnsFilter) -> String {
+    if filter.enabled {
+        filter.unbound_package.clone()
+    } else {
+        format!("無効 ({})", filter.unbound_package)
+    }
+}
+
 fn classify_changes(
     manifest: &Manifest<Draft>,
     diff: &CapabilityDiff,
     had_previous: bool,
+    dns_filter_change: Option<String>,
 ) -> Vec<Change> {
     let mut changes = Vec::new();
 
@@ -628,6 +652,12 @@ fn classify_changes(
                 "tool {} の実体が {} から {} に変わる",
                 change.name, change.from, change.to
             ),
+        });
+    }
+    if let Some(summary) = dns_filter_change {
+        changes.push(Change {
+            kind: ChangeKind::Update,
+            summary,
         });
     }
 

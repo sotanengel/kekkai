@@ -9,6 +9,8 @@ mod compose;
 mod envoy;
 mod policy;
 mod preset;
+mod special_purpose;
+mod unbound;
 
 pub use compose::proxy_publishes_host_port;
 
@@ -30,6 +32,10 @@ pub struct Artifacts {
     pub manifest_snapshot: String,
     /// `codex-home/config.toml` when a Codex preset is injected.
     pub codex_config: Option<String>,
+    /// `unbound.conf` when the DNS filter is enabled.
+    pub unbound_conf: Option<String>,
+    /// `dns-filter/Dockerfile` when the DNS filter is enabled.
+    pub unbound_dockerfile: Option<String>,
 }
 
 /// Builds release artifacts from a typed manifest and the bytes that produced it.
@@ -51,6 +57,8 @@ pub fn artifacts(
         policy_json: policy::render(manifest),
         manifest_snapshot: manifest_bytes.to_owned(),
         codex_config: preset::codex_config(&routes),
+        unbound_conf: unbound::conf(manifest, &header),
+        unbound_dockerfile: unbound::dockerfile(manifest, &header),
     }
 }
 
@@ -418,6 +426,11 @@ limits:
             ("envoy", arts.egress_proxy.as_str()),
             ("policy", arts.policy_json.as_str()),
             ("snapshot", arts.manifest_snapshot.as_str()),
+            ("unbound", arts.unbound_conf.as_deref().unwrap_or("")),
+            (
+                "dockerfile",
+                arts.unbound_dockerfile.as_deref().unwrap_or(""),
+            ),
         ] {
             assert!(!body.contains(DUMMY_SECRET), "{name} contains the dummy");
         }
@@ -566,6 +579,30 @@ limits:
     }
 
     #[test]
+    fn special_purpose_prefixes_are_the_shared_deny_list() {
+        assert_eq!(
+            super::special_purpose::SPECIAL_PURPOSE_PREFIXES,
+            &[
+                ("0.0.0.0", 8),
+                ("10.0.0.0", 8),
+                ("100.64.0.0", 10),
+                ("127.0.0.0", 8),
+                ("169.254.0.0", 16),
+                ("172.16.0.0", 12),
+                ("192.168.0.0", 16),
+                ("224.0.0.0", 4),
+                ("255.255.255.255", 32),
+                ("::", 128),
+                ("::1", 128),
+                ("fc00::", 7),
+                ("fe80::", 10),
+                ("ff00::", 8),
+                ("::ffff:0:0", 96),
+            ]
+        );
+    }
+
+    #[test]
     fn inject_clusters_deny_resolved_special_purpose_addresses() {
         let arts = render_text(include_str!("../../tests/fixtures/safe.yaml"));
         let envoy = &arts.egress_proxy;
@@ -579,27 +616,53 @@ limits:
             "inject clusters must deny on the selected upstream address"
         );
         assert!(envoy.contains("name: envoy.filters.http.upstream_codec"));
-        for prefix in [
-            "0.0.0.0",
-            "10.0.0.0",
-            "100.64.0.0",
-            "127.0.0.0",
-            "169.254.0.0",
-            "172.16.0.0",
-            "192.168.0.0",
-            "224.0.0.0",
-            "255.255.255.255",
-            "::",
-            "::1",
-            "fc00::",
-            "fe80::",
-            "ff00::",
-        ] {
+        for (prefix, _len) in super::special_purpose::SPECIAL_PURPOSE_PREFIXES {
             assert!(
                 envoy.contains(&format!("address_prefix: \"{prefix}\"")),
                 "missing deny prefix {prefix}"
             );
         }
+        let conf = arts.unbound_conf.as_deref().expect("unbound.conf");
+        for (prefix, len) in super::special_purpose::SPECIAL_PURPOSE_PREFIXES {
+            assert!(
+                conf.contains(&format!("private-address: {prefix}/{len}")),
+                "missing private-address {prefix}/{len}"
+            );
+        }
+        assert!(
+            !conf.contains("private-domain"),
+            "private-domain would exempt a name from the filter"
+        );
+        assert!(conf.contains("module-config: \"iterator\""));
+        assert!(conf.contains("do-not-query-localhost: no"));
+        assert!(conf.contains("forward-addr: 127.0.0.11"));
+        assert!(conf.contains("forward-first: no"));
+        assert!(envoy.contains("use_resolvers_as_fallback: false"));
+        assert!(envoy.contains("address: 172.31.210.53"));
+        assert!(envoy.contains("port_value: 5353"));
+        assert!(!envoy.contains("getaddrinfo"));
+        assert_eq!(
+            envoy.matches("type: LOGICAL_DNS").count(),
+            envoy.matches("dns_lookup_family: V4_ONLY").count(),
+            "IPv6 special-purpose answers are unused because lookup stays V4_ONLY"
+        );
+        let docker = arts
+            .unbound_dockerfile
+            .as_deref()
+            .expect("dns-filter Dockerfile");
+        assert!(docker.contains("unbound=1.26.3-0+deb13u1"));
+        assert!(docker.contains(
+            "debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747"
+        ));
+        assert!(!docker.to_ascii_lowercase().contains("latest"));
+        let compose = &arts.docker_compose;
+        assert!(compose.contains("172.31.210.53"));
+        assert!(compose.contains("cap_drop:\n      - ALL"));
+        let filter = service_block(compose, "dns-filter").expect("dns-filter");
+        assert!(!filter.contains("\n    ports:"), "{filter}");
+        assert!(filter.contains("read_only: true"));
+        assert!(filter.contains("no-new-privileges:true"));
+        assert!(filter.contains("user: \"65532:65532\""));
         let connect = envoy
             .split("name: inject_0")
             .next()
@@ -609,19 +672,94 @@ limits:
             "CONNECT clusters stay TCP and must not grow an HTTP upstream filter"
         );
         assert!(
-            envoy.contains("DNS gap: CONNECT passthrough does not check the resolved address"),
-            "generated envoy must say which path can still reach a private address"
+            envoy.contains("DNS filter: CONNECT and inject clusters resolve only through Unbound"),
+            "generated envoy must say what the filter covers and what remains"
+        );
+        assert!(
+            envoy.contains("dns_lookup_family is V4_ONLY"),
+            "generated envoy must say IPv6 is unused"
         );
         let design = include_str!("../../docs/agent-harness-cli-design.md");
         assert!(
-            design.contains("未対応: CONNECT素通しは解決済みIPを検査しない"),
-            "design doc must disclose the CONNECT DNS gap"
+            design.contains("CONNECT と注入の名前解決は Unbound の private-address を通る"),
+            "design doc must describe the Unbound filter"
+        );
+        assert!(
+            design.contains("IPv6 の特殊用途アドレスは `dns_lookup_family: V4_ONLY`"),
+            "design doc must say IPv6 is closed by not using it"
         );
         assert!(
             design.contains("Happy Eyeballs"),
             "design doc must disclose the additional-address gap on Envoy 1.40.2"
         );
         assert!(!design.contains("proxy方式（CONNECT素通し、分割、TLS終端）は未決"));
+    }
+
+    #[test]
+    fn declared_unbound_version_is_the_package_the_dockerfile_installs() {
+        let text = r"
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: pin
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    dns_filter:
+      unbound: 9.9.9-testpin
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+        let arts = render_text(text);
+        let docker = arts.unbound_dockerfile.expect("dockerfile");
+        assert!(docker.contains("unbound=9.9.9-testpin"), "{docker}");
+        assert!(!docker.contains("unbound=1.26.3-0+deb13u1"));
+    }
+
+    #[test]
+    fn disabled_dns_filter_omits_unbound_and_the_cares_resolver() {
+        let text = r"
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: off
+model:
+  provider: local
+  name: llama
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    egress:
+      - host: api.example.com
+        port: 443
+        purpose: model-api
+    dns_filter:
+      enabled: false
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+";
+        let arts = render_text(text);
+        assert!(arts.unbound_conf.is_none());
+        assert!(arts.unbound_dockerfile.is_none());
+        assert!(!arts.egress_proxy.contains("172.31.210.53"));
+        assert!(!arts.egress_proxy.contains("use_resolvers_as_fallback"));
+        assert!(!arts.docker_compose.contains("dns-filter"));
+        assert!(!arts.docker_compose.contains("\n    dns:\n"));
     }
 
     #[test]

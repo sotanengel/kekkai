@@ -343,6 +343,36 @@ fn count_blocking_errors(loaded: &Loaded) -> usize {
     errors
 }
 
+fn write_unbound(
+    loaded: &Loaded,
+    release_dir: &Path,
+    arts: &generate::Artifacts,
+) -> Option<Report> {
+    let failure = |path: PathBuf, err: io::Error| Report {
+        file: Some(loaded.shown.clone()),
+        hash: Some(loaded.hash),
+        outcome: Outcome::Io { path, err },
+    };
+    if let Some(conf) = &arts.unbound_conf {
+        let out = release_dir.join("unbound.conf");
+        if let Err(err) = fs::write(&out, conf) {
+            return Some(failure(out, err));
+        }
+    }
+    if let Some(docker) = &arts.unbound_dockerfile {
+        let dir = release_dir.join("dns-filter");
+        if let Err(err) = fs::create_dir_all(&dir) {
+            return Some(failure(dir.clone(), err));
+        }
+        let out = dir.join("Dockerfile");
+        if let Err(err) = fs::write(&out, docker) {
+            return Some(failure(out, err));
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_lines)]
 fn write_release(loaded: Loaded) -> Report {
     let next_version = loaded
         .previous
@@ -380,6 +410,9 @@ fn write_release(loaded: Loaded) -> Report {
             };
         }
     }
+    if let Some(report) = write_unbound(&loaded, &release_dir, &arts) {
+        return report;
+    }
     if let Some(config) = &arts.codex_config {
         let dir = release_dir.join("codex-home");
         if let Err(err) = fs::create_dir_all(&dir) {
@@ -398,12 +431,13 @@ fn write_release(loaded: Loaded) -> Report {
             };
         }
     }
-    // Compute artifact hashes for drift detection (FIX-007)
     let artifact_hashes = ArtifactHashes::compute(
         &arts.docker_compose,
         &arts.egress_proxy,
         &arts.policy_json,
         &arts.manifest_snapshot,
+        arts.unbound_conf.as_deref().unwrap_or(""),
+        arts.unbound_dockerfile.as_deref().unwrap_or(""),
     );
     let release = Release {
         version: next_version,

@@ -61,6 +61,7 @@ exit: 0
   合格  [HARNESS-W020] 検査内容: Claude Code の直接通信先が egress 許可リストにありません
   検出  [HARNESS-W021] 検査内容: observabilityが宣言されていません（1件）
   検出  [HARNESS-W022] 検査内容: 承認の記録先が宣言されていません（1件）
+  合格  [HARNESS-W023] 検査内容: CONNECT の名前解決がフィルタを通りません
 
 validate成功: エラー 0、警告 3。
 --- stderr ---

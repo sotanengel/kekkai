@@ -259,6 +259,33 @@ keyword_enum! {
     }
 }
 
+/// `runtime.network.dns_filter`. Omitted declarations use the pinned default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsFilter {
+    /// When false, generated clusters do not resolve through Unbound.
+    pub enabled: bool,
+    /// Debian package version installed in the generated image.
+    pub unbound_package: String,
+}
+
+impl DnsFilter {
+    /// Pinned Unbound on Debian trixie. Not `latest`.
+    ///
+    /// Bookworm's 1.17.1 does not elide SVCB/HTTPS private hints; that fix
+    /// is in Unbound 1.25.0. trixie-security publishes this package.
+    /// <https://packages.debian.org/trixie/unbound>
+    pub const DEFAULT_PACKAGE: &'static str = "1.26.3-0+deb13u1";
+
+    /// Filter on, package pinned.
+    #[must_use]
+    pub fn pinned_default() -> Self {
+        Self {
+            enabled: true,
+            unbound_package: Self::DEFAULT_PACKAGE.to_owned(),
+        }
+    }
+}
+
 /// `runtime.network`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Network {
@@ -266,6 +293,8 @@ pub struct Network {
     pub egress: Vec<Egress>,
     /// Name resolution.
     pub dns: Dns,
+    /// Resolver that strips special-purpose answers before CONNECT.
+    pub dns_filter: DnsFilter,
 }
 
 /// Why an egress destination is allowed.

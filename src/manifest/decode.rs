@@ -10,12 +10,13 @@ use super::error::{Location, SchemaError, SchemaErrorKind as Kind};
 use super::interpolation::{EnvVarName, Text, require_literal};
 use super::model::{
     Approval, ApprovalDefault, Approvals, Argv, BUILTIN_PATH_PREFIXES, Backend, BoundaryRef,
-    CommandSpec, Credential, CredentialSource, CredentialSourceKind, Dns, Draft, DraftCostLimits,
-    DraftLimits, DraftTimeLimits, Egress, Eval, Filesystem, FsAccess, HeaderFormat, Inject,
-    InputTrust, Keyword, Lifetime, LifetimeKind, Manifest, Metadata, Model, Mount, MountMode,
-    Network, NetworkAccess, PresetName, Provider, ProxyPreset, Purpose, Resources, Reversibility,
-    Runtime, Scope, Tool, ToolCallLimits, ToolPermissions, ToolSource, ToolSourceKind,
-    Verification, Waiver, Workspace, parse_header_name, parse_path_prefix, path_prefixes_overlap,
+    CommandSpec, Credential, CredentialSource, CredentialSourceKind, Dns, DnsFilter, Draft,
+    DraftCostLimits, DraftLimits, DraftTimeLimits, Egress, Eval, Filesystem, FsAccess,
+    HeaderFormat, Inject, InputTrust, Keyword, Lifetime, LifetimeKind, Manifest, Metadata, Model,
+    Mount, MountMode, Network, NetworkAccess, PresetName, Provider, ProxyPreset, Purpose,
+    Resources, Reversibility, Runtime, Scope, Tool, ToolCallLimits, ToolPermissions, ToolSource,
+    ToolSourceKind, Verification, Waiver, Workspace, parse_header_name, parse_path_prefix,
+    path_prefixes_overlap,
 };
 use super::path::FieldPath;
 use super::values::{ByteSize, Cpus, Date, Duration, Host, Image, Invalid, Name, Port, Url, Usd};
@@ -912,6 +913,7 @@ fn runtime(field: &Field<'_>) -> Result<Runtime, SchemaError> {
         None => Network {
             egress: Vec::new(),
             dns: Dns::Restricted,
+            dns_filter: DnsFilter::pinned_default(),
         },
     };
     f.finish()?;
@@ -1009,15 +1011,67 @@ fn mount(field: &Field<'_>) -> Result<Mount, SchemaError> {
 }
 
 fn network(field: &Field<'_>) -> Result<Network, SchemaError> {
-    let mut f = Fields::of(field, &["egress", "dns"])?;
+    let mut f = Fields::of(field, &["egress", "dns", "dns_filter"])?;
     let egress = optional_list(f.take("egress"), egress)?;
     let dns = f
         .take("dns")
         .map(|d| keyword(&d))
         .transpose()?
         .unwrap_or(Dns::Restricted);
+    let dns_filter = match f.take("dns_filter") {
+        Some(filter) => dns_filter(&filter)?,
+        None => DnsFilter::pinned_default(),
+    };
     f.finish()?;
-    Ok(Network { egress, dns })
+    Ok(Network {
+        egress,
+        dns,
+        dns_filter,
+    })
+}
+
+fn dns_filter(field: &Field<'_>) -> Result<DnsFilter, SchemaError> {
+    let mut f = Fields::of(field, &["enabled", "unbound"])?;
+    let enabled = f
+        .take("enabled")
+        .map(|value| boolean(&value, "true"))
+        .transpose()?
+        .unwrap_or(true);
+    let unbound_package = match f.take("unbound") {
+        Some(value) => unbound_package(&value)?,
+        None => DnsFilter::DEFAULT_PACKAGE.to_owned(),
+    };
+    f.finish()?;
+    Ok(DnsFilter {
+        enabled,
+        unbound_package,
+    })
+}
+
+/// A Debian package version. `latest` is rejected so the image cannot float.
+fn unbound_package(field: &Field<'_>) -> Result<String, SchemaError> {
+    let raw = literal(field, DnsFilter::DEFAULT_PACKAGE)?;
+    let pinned = !raw.is_empty()
+        && raw.len() <= 128
+        && !raw.eq_ignore_ascii_case("latest")
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-' | '~'));
+    if pinned {
+        return Ok(raw.to_owned());
+    }
+    Err(invalid(
+        field,
+        Invalid {
+            reason: format!(
+                "unbound \"{raw}\" は固定のパッケージ版ではありません。latest や空白、補間は書けません。"
+            ),
+            fix: format!(
+                "unbound: {} のように、Debian のパッケージ版を書いてください。",
+                DnsFilter::DEFAULT_PACKAGE
+            ),
+        },
+    ))
 }
 
 fn egress(field: &Field<'_>) -> Result<Egress, SchemaError> {
@@ -1721,9 +1775,9 @@ mod tests {
     use crate::manifest::error::{Location, SchemaError, SchemaErrorKind as Kind};
     use crate::manifest::interpolation::Text;
     use crate::manifest::model::{
-        Approval, ApprovalDefault, Backend, CommandSpec, CredentialSource, Dns, Draft, FsAccess,
-        Inject, InputTrust, Lifetime, Manifest, MountMode, NetworkAccess, PresetName, Provider,
-        Purpose, Reversibility, Scope, ToolSource,
+        Approval, ApprovalDefault, Backend, CommandSpec, CredentialSource, Dns, DnsFilter, Draft,
+        FsAccess, Inject, InputTrust, Lifetime, Manifest, MountMode, NetworkAccess, PresetName,
+        Provider, Purpose, Reversibility, Scope, ToolSource,
     };
     use crate::manifest::parse_manifest;
     use crate::manifest::path::FieldPath;
@@ -3069,5 +3123,29 @@ credentials:
             "    inject: env\n    preset: my-api\n",
         );
         assert_error(&text, Kind::ForbiddenField, "credentials[0].preset");
+    }
+
+    #[test]
+    fn omitted_dns_filter_keeps_the_pinned_unbound_package() {
+        let manifest = decode(MINIMAL);
+        assert!(manifest.runtime.network.dns_filter.enabled);
+        assert_eq!(
+            manifest.runtime.network.dns_filter.unbound_package,
+            DnsFilter::DEFAULT_PACKAGE
+        );
+        assert_ne!(DnsFilter::DEFAULT_PACKAGE, "latest");
+    }
+
+    #[test]
+    fn unbound_latest_is_rejected() {
+        let text = MINIMAL.replace(
+            "    timeout: 30m\n",
+            "    timeout: 30m\n  network:\n    dns_filter:\n      unbound: latest\n",
+        );
+        assert_error(
+            &text,
+            Kind::InvalidValue,
+            "runtime.network.dns_filter.unbound",
+        );
     }
 }

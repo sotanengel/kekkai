@@ -167,6 +167,27 @@ pub fn run(options: &Options, cwd: &io::Result<PathBuf>) -> Report {
             }
         }
     }
+    for name in ["unbound.conf", "dns-filter/Dockerfile"] {
+        let src = target_release_dir.join(name);
+        if !src.exists() {
+            continue;
+        }
+        let dst = new_release_dir.join(name);
+        if let Some(parent) = dst.parent()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            return Report {
+                file: Some(shown.clone()),
+                outcome: Outcome::BadState(StateError::Io(err)),
+            };
+        }
+        if let Err(err) = fs::copy(&src, &dst) {
+            return Report {
+                file: Some(shown),
+                outcome: Outcome::BadState(StateError::Io(err)),
+            };
+        }
+    }
 
     // Recompute artifact hashes from the new directory
     let artifact_hashes = ArtifactHashes::from_release_dir(&new_release_dir);
