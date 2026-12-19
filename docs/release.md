@@ -32,14 +32,14 @@ git pull --ff-only origin main
 gh run list --branch main --limit 5
 ```
 
-CI が緑であることを見てからタグを切る。
+CI が緑であることを見てからタグを切る。タグは注釈付きで打つ。
 
 ```sh
-git tag v0.1.0
+git tag -a v0.1.0 -m "kekkai 0.1.0"
 git push origin v0.1.0
 ```
 
-タグは人間が切る。エージェントが初回タグを勝手に push しない。
+タグpushはオーナーの承認を得てから行う。承認なしにタグを切らない。承認済みのリリース実行書がある場合は、エージェントがタグpushまで実行してよい。
 
 ## リリースジョブがやること
 

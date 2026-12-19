@@ -151,6 +151,31 @@ fn release_docs_require_green_main_ci_and_describe_in_repo_formula_updates() {
 }
 
 #[test]
+fn release_docs_require_owner_approval_before_tag_push() {
+    let text = read("docs/release.md");
+    assert!(
+        text.contains("承認"),
+        "docs/release.md must require owner approval before a tag push"
+    );
+    assert!(
+        text.contains("エージェント") && text.contains("タグ"),
+        "docs/release.md must describe that an agent may push the tag after approval"
+    );
+    assert!(
+        !text.contains("タグは人間が切る"),
+        "docs/release.md must not keep the pre-approval rule that only a human cuts the tag"
+    );
+    assert!(
+        !text.contains("エージェントが初回タグを勝手に push しない"),
+        "docs/release.md must replace the pre-approval agent-tag prohibition with the approved procedure"
+    );
+    assert!(
+        text.contains("git tag -a"),
+        "docs/release.md must show an annotated tag, not a lightweight tag"
+    );
+}
+
+#[test]
 fn release_docs_explain_why_cargo_install_git_is_not_offered() {
     let text = read("docs/release.md");
     assert!(

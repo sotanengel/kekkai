@@ -40,6 +40,29 @@ fn formula_declares_identity_license_and_source_build() {
 }
 
 #[test]
+fn formula_sha256_is_the_published_v0_1_0_digest() {
+    let text = formula();
+    assert!(
+        text.contains(
+            "url \"https://github.com/sotanengel/kekkai/releases/download/v0.1.0/kekkai-0.1.0-src.tar.gz\""
+        ),
+        "Formula url must stay the release source tarball"
+    );
+    assert!(
+        !text.contains(
+            "sha256 \"0000000000000000000000000000000000000000000000000000000000000000\""
+        ),
+        "Formula sha256 must not remain the zero placeholder after the release digest is known"
+    );
+    assert!(
+        text.contains(
+            "sha256 \"c7d62e74f8192d53558681bb71154327b514171dee055634464ff7d929e6db04\""
+        ),
+        "Formula sha256 must match the published kekkai-0.1.0-src.tar.gz digest"
+    );
+}
+
+#[test]
 fn formula_test_block_checks_version_and_minimal_plan() {
     let text = formula();
     assert!(text.contains("test do"));
