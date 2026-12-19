@@ -1,0 +1,100 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/sotanengel/kekkai/main/schemas/harness.schema.json
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: doc-summarizer
+  description: Irreversible send is allowed only with approval and a boundary.
+
+model:
+  provider: anthropic
+  name: claude-sonnet-4-5
+  credential: anthropic-api-key
+
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  filesystem:
+    workspace:
+      path: ./workspace
+      mode: read-write
+    mounts:
+      - path: ./docs
+        mode: read-only
+  network:
+    egress:
+      - host: api.anthropic.com
+        port: 443
+        purpose: model-api
+      - host: slack.com
+        port: 443
+        purpose: tool:slack-draft
+    dns: restricted
+
+tools:
+  - name: doc-search
+    source: mcp
+    command: ["doc-search-mcp", "--readonly"]
+    version: "1.4.0"
+    permissions:
+      filesystem: read-only
+      network: none
+      irreversible: false
+    input_trust: trusted
+    credentials: []
+  - name: slack-draft
+    source: mcp
+    command: ["slack-mcp"]
+    version: "1.4.0"
+    permissions:
+      filesystem: none
+      network: egress-declared
+      irreversible: true
+    input_trust: trusted
+    credentials: [slack-bot-token]
+    approval: required
+
+credentials:
+  - name: anthropic-api-key
+    source: env
+    env: ANTHROPIC_API_KEY
+    scope: model-api
+    lifetime: session
+    inject: egress-proxy
+    preset: claude-code
+  - name: slack-bot-token
+    source: env
+    env: SLACK_BOT_TOKEN
+    scope: "slack:chat:write:draft-only"
+    lifetime: short-lived
+    max_ttl: 1h
+    inject: env
+
+approvals:
+  default: required-for-irreversible
+  approvers: ["team:platform"]
+  timeout: 24h
+
+limits:
+  cost:
+    per_task_usd: 2.00
+    per_day_usd: 50.00
+  time:
+    per_task: 30m
+  tool_calls:
+    per_task: 200
+
+observability:
+  traces:
+    format: jsonl
+  audit:
+    sink: .harness/audit
+    include: [approvals, tool-calls, egress-denied]
+
+boundary:
+  ref: ./boundary.yaml
+
+identity:
+  agent: "agent:doc-summarizer"
+  on_behalf_of: "team:platform"

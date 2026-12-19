@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/sotanengel/kekkai/main/schemas/harness.schema.json
+apiVersion: harness/v1
+kind: AgentEnvironment
+metadata:
+  name: internal-api-agent
+  description: Calls one internal HTTP API through a custom inject preset.
+
+model:
+  provider: local
+  name: llama-3
+
+runtime:
+  backend: docker
+  image: ghcr.io/example/agent-runtime:1.4.0
+  resources:
+    timeout: 30m
+  network:
+    egress:
+      - host: api.example.com
+        port: 443
+        purpose: tool:inventory
+    dns: restricted
+
+tools:
+  - name: inventory
+    source: http
+    url: https://api.example.com/v1/items
+    version: "1.0.0"
+    permissions:
+      filesystem: none
+      network: egress-declared
+      irreversible: false
+    input_trust: trusted
+    credentials: [inventory-api-key]
+
+credentials:
+  - name: inventory-api-key
+    source: env
+    env: INVENTORY_API_TOKEN
+    scope: inventory-read
+    lifetime: session
+    inject: egress-proxy
+    preset: inventory-api
+
+proxy_presets:
+  - name: inventory-api
+    header: x-api-key
+    format: "Token {value}"
+    upstream: api.example.com
+    port: 443
+    path_prefix: /inventory
+    base_url_env: INVENTORY_API_BASE_URL
+    placeholder_env: INVENTORY_API_KEY
+
+limits:
+  cost:
+    per_task_usd: 1
+  time:
+    per_task: 30m
+
+observability:
+  traces:
+    format: jsonl
+  audit:
+    sink: .harness/audit
+    include: [tool-calls, egress-denied]
+
+identity:
+  agent: "agent:internal-api-agent"

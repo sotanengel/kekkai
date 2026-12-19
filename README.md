@@ -96,6 +96,11 @@ irreversible tool without approval fails the plan with the rule ID,
 the place in the file, and how to fix it. Nothing has run yet at
 that point.
 
+Use-case declarations live in [`examples/`](examples/). Each directory
+has the YAML and a short note of what that declaration allows and
+what it does not. Copy an example; do not paste it back into this
+README.
+
 ## What a declaration looks like
 
 Excerpt from a working manifest (full example in
@@ -141,6 +146,8 @@ the default is `egress-proxy`. `inject: egress-proxy` requires a
 `preset`. Unknown fields are errors, not silently ignored, so a typo
 cannot quietly widen what the agent may do.
 
+The field reference is [`docs/manifest.md`](docs/manifest.md).
+The rule reference is [`docs/rules.md`](docs/rules.md).
 JSON Schema for the two declaration files lives in
 [`schemas/harness.schema.json`](schemas/harness.schema.json) and
 [`schemas/boundary.schema.json`](schemas/boundary.schema.json).
@@ -422,6 +429,16 @@ After an intended change to the output, regenerate them with
 schema definition. After an intended schema change, run
 `KEKKAI_UPDATE_SCHEMA=1 cargo test --test schema committed_schemas_match_generator`
 and review the diff.
+
+`tests/docs.rs` regenerates `docs/manifest.md` and `docs/rules.md`. After
+an intended schema or rule-text change, run
+`KEKKAI_UPDATE_DOCS=1 cargo test --test docs committed_docs_match_generator`
+and review the diff.
+
+`tests/examples.rs` pins each `examples/` plan transcript. After an
+intended example change, run
+`KEKKAI_UPDATE_SNAPSHOTS=1 cargo test --test examples` and review the
+diff of `tests/snapshots/examples_*.txt`.
 
 ### Takumi Guard
 

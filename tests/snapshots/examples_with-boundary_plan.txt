@@ -1,0 +1,38 @@
+$ kekkai plan
+exit: 0
+--- stdout ---
+宣言: harness.yaml (sha256:418f6ac4c073...)
+適用版: （未適用） -> v1（予定）
+
+脅威範囲: shared-kernel。敵対的コードの escape は保証しない。
+
+変更:
+  + tool doc-search を追加
+  + tool slack-draft を追加
+  + egress api.anthropic.com:443 を追加（目的: model-api）
+  + egress slack.com:443 を追加（目的: tool:slack-draft）
+  + credential anthropic-api-key を追加
+  + credential slack-bot-token を追加
+
+権限の追加:
+  + credential:anthropic-api-key:model-api
+  + credential:slack-bot-token:slack:chat:write:draft-only
+  + egress:api.anthropic.com:443
+  + egress:slack.com:443
+  + fs:./docs:read-only
+  + fs:./workspace:read-write
+  + tool:doc-search:read
+  + tool:slack-draft:irreversible
+
+boundary検査: 合格
+警告:
+  [HARNESS-W001] credentialを環境変数で注入しています
+    場所: credentials[slack-bot-token].inject (harness.yaml:72:5)
+    理由: credential slack-bot-token の inject が env です。プロセス環境から読めます。
+    修正: base URL を向け替えられる SDK なら preset 付きの inject: egress-proxy を使い、向け替えできないツールはこの警告を受け入れてください。
+
+検査: エラー 0、警告 1
+検証: 権限増分があるため、apply前に verify --suite injection が必要です
+
+plan成功。適用するには kekkai apply を実行してください。
+--- stderr ---

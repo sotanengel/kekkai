@@ -248,6 +248,305 @@ impl RuleId {
         }
     }
 
+    /// English meaning of the rule, for generated user docs.
+    #[must_use]
+    pub const fn meaning(self) -> &'static str {
+        match self {
+            Self::ToolPermissionExceedsRuntime => {
+                "A tool asks for filesystem or network access that the runtime declaration does not grant."
+            }
+            Self::IrreversibleWithoutApproval => {
+                "An irreversible tool can run without a human approval gate."
+            }
+            Self::CredentialScopeTooBroad => {
+                "A credential scope looks administrative, or a tool asks for more scope than it declared it needs."
+            }
+            Self::UndeclaredEgress => {
+                "A model endpoint, tool URL, or other destination is not listed in runtime.network.egress."
+            }
+            Self::EgressWildcard => {
+                "An egress host uses a wildcard. Only an explicit waiver can allow that."
+            }
+            Self::DangerousMount => {
+                "A mount resolves to a dangerous host path such as /, a home directory, .ssh, or a system directory."
+            }
+            Self::UntrustedReaderWithExternalSender => {
+                "An untrusted reader shares the agent with an irreversible network sender that has no approval."
+            }
+            Self::MissingLimit => "A required cost or time limit is missing or not positive.",
+            Self::BrokenReference => {
+                "A name in the declaration does not resolve to a declared credential or tool."
+            }
+            Self::CredentialValueInManifest => {
+                "A credential value, not just a reference, is written in the declaration."
+            }
+            Self::ShellCommand => {
+                "A tool command would run through a shell, either as a string or via a shell wrapper."
+            }
+            Self::NewApprovalBypass => {
+                "A plan adds an irreversible effect that can run without approval."
+            }
+            Self::BoundaryExceeded => {
+                "The declaration asks for a capability, condition, or limit outside its boundary."
+            }
+            Self::ExpiredWaiver => "A waiver is past its expires date.",
+            Self::ModelCredentialOnTool => "The model credential is also attached to a tool.",
+            Self::PrivateIpEgress => {
+                "An egress host is a private, loopback, link-local, or metadata address."
+            }
+            Self::GeminiPresetUnsupported => {
+                "gemini-cli cannot use the internal HTTP inject path in v1."
+            }
+            Self::EgressProxyPresetInvalid => {
+                "inject: egress-proxy is missing a usable preset, or the preset cannot be applied."
+            }
+            Self::InjectPortPublished => {
+                "The generated inject listener would be published on the host."
+            }
+            Self::CredentialInjectedAsEnv => {
+                "A credential is injected as an environment variable, so the agent process can read it."
+            }
+            Self::LongLivedCredential => "A credential is declared long-lived.",
+            Self::LatestImageTag => "The runtime image tag is latest.",
+            Self::ApprovalsDisabled => "approvals.default is none, so approval gates are off.",
+            Self::WritableWorkspaceWithUntrustedTool => {
+                "The workspace is writable and at least one tool is untrusted."
+            }
+            Self::CostLimitTooHigh => "limits.cost.per_task_usd is above the warning threshold.",
+            Self::UnresolvedVaultRef => "A vault-ref credential cannot be resolved at plan time.",
+            Self::BoundaryNotConfigured => {
+                "No boundary.ref is set, so subset analysis did not run."
+            }
+            Self::UnusedOrMisusedCredential => {
+                "A credential is unused, or attached to a tool that cannot use it."
+            }
+            Self::DnsOpen => "runtime.network.dns is open.",
+            Self::ApproversEmpty => "Approvals are required, but approvals.approvers is empty.",
+            Self::DailyLimitBelowTask => {
+                "limits.cost.per_day_usd is smaller than limits.cost.per_task_usd."
+            }
+            Self::ExtremeResources => "CPU, memory, or timeout is far outside a normal range.",
+            Self::TimeoutMismatch => "runtime.resources.timeout and limits.time.per_task differ.",
+            Self::DuplicateEgress => "The same egress host and port is listed more than once.",
+            Self::CostLimitTooLow => {
+                "limits.cost.per_task_usd is positive but below the warning floor."
+            }
+            Self::ToolIdentityUnpinned => "A tool has neither version nor digest.",
+            Self::TracesDisabled => "observability.traces.format is none.",
+            Self::IdentityUndeclared => "identity is absent.",
+            Self::ClaudeDirectEgressMissing => {
+                "A claude-code credential is declared, but api.anthropic.com:443 is not in egress."
+            }
+            Self::ObservabilityMissing => {
+                "observability is absent, so traces and audit records are not kept."
+            }
+            Self::ApprovalAuditMissing => {
+                "Approvals are on, but audit records of those approvals are not declared."
+            }
+            Self::ConnectDnsUnfiltered => {
+                "CONNECT name resolution is not going through the Unbound filter."
+            }
+        }
+    }
+
+    /// Common declaration mistakes that trigger the rule.
+    #[must_use]
+    pub const fn cause(self) -> &'static str {
+        match self {
+            Self::ToolPermissionExceedsRuntime => {
+                "tools[].permissions.filesystem or network is wider than runtime.filesystem or runtime.network.egress."
+            }
+            Self::IrreversibleWithoutApproval => {
+                "permissions.irreversible is true and approval is not required."
+            }
+            Self::CredentialScopeTooBroad => {
+                "scope contains admin, *:*, full-access, or similar, or exceeds tools[].requires_scope."
+            }
+            Self::UndeclaredEgress => {
+                "model.endpoint or tools[].url names a host that is missing from egress, including the port."
+            }
+            Self::EgressWildcard => "runtime.network.egress[].host is * or starts with *.",
+            Self::DangerousMount => {
+                "A mount path is /, a home directory, .ssh, .aws, /proc, or a symlink that lands there."
+            }
+            Self::UntrustedReaderWithExternalSender => {
+                "input_trust: untrusted sits next to an irreversible tool with network access and approval: none."
+            }
+            Self::MissingLimit => {
+                "limits, limits.cost.per_task_usd, or limits.time.per_task is omitted, zero, or negative."
+            }
+            Self::BrokenReference => {
+                "model.credential, tools[].credentials[], or egress purpose tool:<name> points at a missing name."
+            }
+            Self::CredentialValueInManifest => {
+                "A known key prefix or a high-entropy secret-like string appears in the YAML."
+            }
+            Self::ShellCommand => {
+                "command is a string, or argv starts with sh -c, bash -c, or a similar wrapper."
+            }
+            Self::NewApprovalBypass => {
+                "The capability diff adds approval-bypass: compared with the last applied state."
+            }
+            Self::BoundaryExceeded => {
+                "A capability is not in boundary allow, is denied, or a condition or limit is broken. A missing or unreadable boundary file also fails here."
+            }
+            Self::ExpiredWaiver => "waivers[].expires is earlier than today.",
+            Self::ModelCredentialOnTool => {
+                "tools[].credentials includes the same name as model.credential."
+            }
+            Self::PrivateIpEgress => {
+                "egress[].host is an IP in a special-purpose range, including 169.254.169.254."
+            }
+            Self::GeminiPresetUnsupported => {
+                "A credential uses preset: gemini-cli with inject: egress-proxy."
+            }
+            Self::EgressProxyPresetInvalid => {
+                "preset is omitted, names an unknown preset, or gemini-cli / a custom preset cannot inject."
+            }
+            Self::InjectPortPublished => "Generated compose publishes the inject port on the host.",
+            Self::CredentialInjectedAsEnv => "credentials[].inject is env.",
+            Self::LongLivedCredential => "credentials[].lifetime is long-lived.",
+            Self::LatestImageTag => "runtime.image ends with :latest or has no pin.",
+            Self::ApprovalsDisabled => "approvals.default is none.",
+            Self::WritableWorkspaceWithUntrustedTool => {
+                "filesystem.workspace.mode is read-write and a tool has input_trust: untrusted."
+            }
+            Self::CostLimitTooHigh => "per_task_usd is greater than 100.",
+            Self::UnresolvedVaultRef => "credentials[].source is vault-ref.",
+            Self::BoundaryNotConfigured => "boundary.ref is omitted.",
+            Self::UnusedOrMisusedCredential => {
+                "A declared credential is never referenced, or a network: none tool holds an API credential."
+            }
+            Self::DnsOpen => "dns: open is set.",
+            Self::ApproversEmpty => {
+                "approvals.default is not none and approvers is empty or omitted."
+            }
+            Self::DailyLimitBelowTask => "per_day_usd is less than per_task_usd.",
+            Self::ExtremeResources => {
+                "cpu, memory, or timeout is tiny or huge compared with the documented range."
+            }
+            Self::TimeoutMismatch => "The two duration fields were edited independently.",
+            Self::DuplicateEgress => "Two egress entries share host and port.",
+            Self::CostLimitTooLow => "per_task_usd is greater than 0 and less than 0.01.",
+            Self::ToolIdentityUnpinned => "tools[].version and tools[].digest are both absent.",
+            Self::TracesDisabled => "traces.format: none.",
+            Self::IdentityUndeclared => "The identity block is omitted.",
+            Self::ClaudeDirectEgressMissing => {
+                "preset: claude-code is set and egress lacks api.anthropic.com:443."
+            }
+            Self::ObservabilityMissing => "The observability block is omitted.",
+            Self::ApprovalAuditMissing => {
+                "Approvals are enabled and observability.audit.include does not contain approvals."
+            }
+            Self::ConnectDnsUnfiltered => {
+                "dns_filter.enabled is false, or CONNECT is not pinned to Unbound."
+            }
+        }
+    }
+
+    /// How to change the declaration so the rule passes.
+    #[must_use]
+    pub const fn fix(self) -> &'static str {
+        match self {
+            Self::ToolPermissionExceedsRuntime => {
+                "Narrow the tool permissions, or widen the runtime filesystem or egress declaration to match."
+            }
+            Self::IrreversibleWithoutApproval => "Set approval: required on the irreversible tool.",
+            Self::CredentialScopeTooBroad => {
+                "Use a narrower scope, and keep tools[].requires_scope within that scope."
+            }
+            Self::UndeclaredEgress => {
+                "Add the host and port to runtime.network.egress with a purpose."
+            }
+            Self::EgressWildcard => {
+                "Replace the wildcard with explicit host names, or add a time-bounded waiver if the organisation allows it."
+            }
+            Self::DangerousMount => {
+                "Mount a project-relative path instead of a host system or credential directory."
+            }
+            Self::UntrustedReaderWithExternalSender => {
+                "Set approval: required on the sender, mark the reader trusted, or split the tools across agents."
+            }
+            Self::MissingLimit => {
+                "Add limits.cost.per_task_usd and limits.time.per_task with positive values."
+            }
+            Self::BrokenReference => {
+                "Declare the missing credential or tool, or correct the spelling."
+            }
+            Self::CredentialValueInManifest => {
+                "Remove the value. Point source at env, file, or vault-ref instead."
+            }
+            Self::ShellCommand => "Write command as an argv array, and do not wrap it in a shell.",
+            Self::NewApprovalBypass => {
+                "Require approval on the new irreversible effect, or drop the change."
+            }
+            Self::BoundaryExceeded => {
+                "Narrow the harness so it stays inside the boundary, or ask the boundary owner to change boundary.yaml."
+            }
+            Self::ExpiredWaiver => {
+                "Renew expires, or remove the waiver and fix the underlying finding."
+            }
+            Self::ModelCredentialOnTool => {
+                "Give the tool its own credential. Do not reuse the model key."
+            }
+            Self::PrivateIpEgress => {
+                "Use a public hostname. Do not declare private, loopback, or metadata addresses."
+            }
+            Self::GeminiPresetUnsupported => "Use inject: env, or drop the gemini-cli preset.",
+            Self::EgressProxyPresetInvalid => {
+                "Set preset to claude-code, codex, or a proxy_presets name that matches the credential."
+            }
+            Self::InjectPortPublished => {
+                "Keep the inject port on the internal network only. Do not publish it."
+            }
+            Self::CredentialInjectedAsEnv => {
+                "Prefer inject: egress-proxy with a preset when the tool can take a replaced base URL."
+            }
+            Self::LongLivedCredential => "Use lifetime: session or short-lived with max_ttl.",
+            Self::LatestImageTag => "Pin runtime.image to a version tag or digest.",
+            Self::ApprovalsDisabled => {
+                "Set approvals.default to required-for-irreversible or required-for-all."
+            }
+            Self::WritableWorkspaceWithUntrustedTool => {
+                "Make the workspace read-only, or mark the tool input_trust: trusted if that is accurate."
+            }
+            Self::CostLimitTooHigh => "Lower limits.cost.per_task_usd to a realistic task budget.",
+            Self::UnresolvedVaultRef => {
+                "Resolve the secret outside kekkai, or use source: env or file for this version."
+            }
+            Self::BoundaryNotConfigured => {
+                "Add boundary.ref: ./boundary.yaml and keep a boundary file next to the harness."
+            }
+            Self::UnusedOrMisusedCredential => {
+                "Attach the credential to the tool that needs it, or remove the unused declaration."
+            }
+            Self::DnsOpen => "Set dns: restricted unless the organisation accepts open resolution.",
+            Self::ApproversEmpty => "Add at least one entry to approvals.approvers.",
+            Self::DailyLimitBelowTask => "Raise per_day_usd so it is at least per_task_usd.",
+            Self::ExtremeResources => "Set cpu, memory, and timeout to ordinary task values.",
+            Self::TimeoutMismatch => {
+                "Set runtime.resources.timeout and limits.time.per_task to the same duration."
+            }
+            Self::DuplicateEgress => "Keep one egress entry per host and port.",
+            Self::CostLimitTooLow => "Raise per_task_usd so a normal task can finish.",
+            Self::ToolIdentityUnpinned => "Add tools[].version or tools[].digest.",
+            Self::TracesDisabled => "Set traces.format to jsonl or otel if records are required.",
+            Self::IdentityUndeclared => "Add identity.agent.",
+            Self::ClaudeDirectEgressMissing => {
+                "Add egress host api.anthropic.com port 443 with purpose model-api."
+            }
+            Self::ObservabilityMissing => {
+                "Declare observability.traces.format: jsonl and an audit sink with include."
+            }
+            Self::ApprovalAuditMissing => {
+                "Set observability.audit.sink and include approvals in observability.audit.include."
+            }
+            Self::ConnectDnsUnfiltered => {
+                "Leave dns_filter enabled so CONNECT resolution goes through Unbound."
+            }
+        }
+    }
+
     /// A one-line Japanese headline.
     #[must_use]
     pub const fn title(self) -> &'static str {
@@ -406,6 +705,9 @@ mod tests {
             };
             assert_eq!(rule.severity(), expected, "{rule}");
             assert!(!rule.title().is_empty(), "{rule}");
+            assert!(!rule.meaning().is_empty(), "{rule}");
+            assert!(!rule.cause().is_empty(), "{rule}");
+            assert!(!rule.fix().is_empty(), "{rule}");
         }
     }
 

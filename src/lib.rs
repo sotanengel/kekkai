@@ -15,6 +15,7 @@ pub mod color;
 pub mod commands;
 pub mod diagnostic;
 pub mod discover;
+pub mod docs;
 pub mod exit_code;
 pub mod generate;
 pub mod load;
